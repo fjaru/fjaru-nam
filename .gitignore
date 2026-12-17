@@ -1,0 +1,9 @@
+build/
+build-*/
+cmake-build-*/
+.vs/
+.vscode/
+*.user
+*:Zone.Identifier
+.venv/
+renders/

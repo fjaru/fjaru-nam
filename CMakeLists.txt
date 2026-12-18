@@ -2,7 +2,12 @@ cmake_minimum_required(VERSION 3.22)
 
 # fjaru-nam: a stereo Neural Amp Modeler (NAM, A2) loader: one model per channel.
 # Copy it to start a new plugin: see README.md, "A new plugin from the template".
-project(FJARU_NAM VERSION 0.0.1 LANGUAGES C CXX)
+# The version: year month day + that day's count (2612181 = 2026-12-18, the first). Bump per release.
+set(FJARU_VERSION 2612181)
+string(SUBSTRING ${FJARU_VERSION} 0 2 _yy)
+string(SUBSTRING ${FJARU_VERSION} 2 4 _mmdd)
+string(SUBSTRING ${FJARU_VERSION} 6 -1 _n)
+project(FJARU_NAM VERSION ${_yy}.${_mmdd}.${_n} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -111,4 +116,12 @@ if(FJARU_BUILD_TOOLS)
     target_link_libraries(fjaru_editor_snapshot PRIVATE FjaruNam)
     target_sources(fjaru_editor_snapshot PRIVATE $<TARGET_OBJECTS:nam_core>)
     target_compile_definitions(fjaru_editor_snapshot PRIVATE FJARU_NAM_EXAMPLES="${NAM_DIR}/example_models")
+
+    # The README's sound example (docs/nam-example.mp3): nam_render_example <out.wav> <A.nam> <B.nam>.
+    add_executable(nam_render_example tests/RenderExample.cpp)
+    target_include_directories(nam_render_example PRIVATE src $<TARGET_PROPERTY:FjaruNam,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(nam_render_example PRIVATE $<TARGET_PROPERTY:FjaruNam,COMPILE_DEFINITIONS>)
+    target_compile_features(nam_render_example PRIVATE cxx_std_20)
+    target_link_libraries(nam_render_example PRIVATE FjaruNam juce::juce_audio_formats)
+    target_sources(nam_render_example PRIVATE $<TARGET_OBJECTS:nam_core>)
 endif()

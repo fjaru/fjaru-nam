@@ -32,7 +32,10 @@ target_sources(FjaruNam PRIVATE
     src/PluginProcessor.cpp
     src/PluginEditor.cpp
     src/Rack.cpp
-    src/RackSurface.cpp)
+    src/RackSurface.cpp
+    src/AmpEngine.cpp
+    src/Tone.cpp
+    src/StageTabs.cpp)
 target_include_directories(FjaruNam PRIVATE src)
 
 # The shared interface kit (a sibling folder, ../fjaru-ui).
@@ -47,6 +50,7 @@ target_compile_definitions(FjaruNam PUBLIC
 
 target_link_libraries(FjaruNam
     PRIVATE
+        nam_headers
         juce::juce_audio_utils
         juce::juce_dsp
     PUBLIC
@@ -55,20 +59,33 @@ target_link_libraries(FjaruNam
         juce::juce_recommended_warning_flags)
 
 # The NAM engine (NeuralAmpModelerCore, MIT, libs/NeuralAmpModelerCore): A2 fast path on, float samples.
+# Its architectures register themselves through static objects, which a linker drops from any
+# static library nothing references directly (the plugin's SharedCode is one). So the engine's
+# object files go straight into every final binary (VST3, Standalone, the tests and tools), and
+# the plugin's own code only gets the headers.
 set(NAM_DIR "${CMAKE_SOURCE_DIR}/libs/NeuralAmpModelerCore")
 file(GLOB NAM_SOURCES "${NAM_DIR}/NAM/*.cpp" "${NAM_DIR}/NAM/*/*.cpp" "${NAM_DIR}/NAM/*/*/*.cpp")
-add_library(nam_core OBJECT ${NAM_SOURCES}) # OBJECT: architectures register by static objects a static library would drop
-target_include_directories(nam_core PUBLIC "${NAM_DIR}" "${NAM_DIR}/NAM")
-target_include_directories(nam_core SYSTEM PUBLIC "${NAM_DIR}/Dependencies/eigen" "${NAM_DIR}/Dependencies/nlohmann")
-target_compile_definitions(nam_core PUBLIC NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST)
-target_compile_features(nam_core PUBLIC cxx_std_20)
+add_library(nam_headers INTERFACE)
+target_include_directories(nam_headers INTERFACE "${NAM_DIR}" "${NAM_DIR}/NAM")
+target_include_directories(nam_headers SYSTEM INTERFACE "${NAM_DIR}/Dependencies/eigen" "${NAM_DIR}/Dependencies/nlohmann")
+target_compile_definitions(nam_headers INTERFACE NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST)
+target_compile_features(nam_headers INTERFACE cxx_std_20)
+if(MSVC)
+    target_compile_definitions(nam_headers INTERFACE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+add_library(nam_core OBJECT ${NAM_SOURCES})
+target_link_libraries(nam_core PUBLIC nam_headers)
 set_target_properties(nam_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
-    target_compile_definitions(nam_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
     target_compile_options(nam_core PRIVATE "$<$<CONFIG:Release>:/O2>")
 else()
     target_compile_options(nam_core PRIVATE "$<$<CONFIG:Release>:-O3>")
 endif()
+foreach(binary FjaruNam_VST3 FjaruNam_Standalone)
+    if(TARGET ${binary})
+        target_sources(${binary} PRIVATE $<TARGET_OBJECTS:nam_core>)
+    endif()
+endforeach()
 
 # Renders a stereo test signal through two copies of a model (left, right) and times it.
 if(FJARU_BUILD_TOOLS)
@@ -83,4 +100,6 @@ if(FJARU_BUILD_TOOLS)
     target_compile_definitions(fjaru_editor_snapshot PRIVATE $<TARGET_PROPERTY:FjaruNam,COMPILE_DEFINITIONS>)
     target_compile_features(fjaru_editor_snapshot PRIVATE cxx_std_20)
     target_link_libraries(fjaru_editor_snapshot PRIVATE FjaruNam)
+    target_sources(fjaru_editor_snapshot PRIVATE $<TARGET_OBJECTS:nam_core>)
+    target_compile_definitions(fjaru_editor_snapshot PRIVATE FJARU_NAM_EXAMPLES="${NAM_DIR}/example_models")
 endif()

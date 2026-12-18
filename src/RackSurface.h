@@ -21,6 +21,9 @@ public:
 
     explicit RackSurface (Rack&);
     ~RackSurface() override;
+    /** Shows another stage's rack (the stage tabs). */
+    void setRack (Rack&);
+    Rack& getRack() const noexcept { return *rack; }
 
     /** The strip at a point (local), or -1 (below the strips). */
     int stripAt (juce::Point<int>) const;
@@ -36,6 +39,10 @@ public:
     bool isInterestedInFileDrag (const juce::StringArray&) override;
     void filesDropped (const juce::StringArray&, int x, int y) override;
 
+    /** A strip's problem ("" = fine), drawn in Signal Red in place of its detail line. */
+    std::function<juce::String (int strip)> problemOf;
+    void frame (const fjaru::ui::Frame&) override;
+
     /** Opens the file picker for a strip (left click). Tests set this to skip the dialog. */
     std::function<void (int strip)> pickFile;
 
@@ -50,9 +57,10 @@ private:
     juce::String hint (int strip) const;
     void openPicker (int strip);
 
-    Rack& rack;
+    Rack* rack;
     int hovered = -1;
     float wheelRest = 0.0f; // the wheel's fraction of a step (smooth wheels)
+    juce::String shownProblems;
     std::map<juce::String, Info> infos;
     std::unique_ptr<juce::FileChooser> chooser;
 };

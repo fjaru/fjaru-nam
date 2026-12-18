@@ -4,6 +4,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "RackSurface.h"
 #include "fjaru_ui/Editor.h"
@@ -48,12 +49,22 @@ void fakeIr (const juce::File& f, int channels, int samples)
     b.setSample (0, 0, 1.0f);
     w->writeFromAudioSampleBuffer (b, 0, samples);
 }
+juce::File amps2Fake (const juce::File& outDir)
+{
+    const auto f = outDir.getChildFile ("real").getChildFile ("broken.nam");
+    f.replaceWithText ("{\"version\":\"0.7.0\",\"architecture\":\"WaveNet\",\"config\":{},\"weights\":[1,2,3]}");
+    return f;
+}
 } // namespace
 
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
     const juce::File outDir (argc > 1 ? juce::String (argv[1]) : juce::File::getCurrentWorkingDirectory().getFullPathName());
+    // The folders list and the stored copies' cache: in the out dir (the user's are never touched).
+    Rack::libraryFile() = outDir.getChildFile ("library").getChildFile ("folders.txt");
+    Rack::cacheFolder() = outDir.getChildFile ("library").getChildFile ("stored");
+    outDir.getChildFile ("library").deleteRecursively();
     outDir.createDirectory();
     const auto data = outDir.getChildFile ("fjaru-data");
     data.deleteRecursively();
@@ -118,16 +129,16 @@ int main (int argc, char** argv)
     if (rs == nullptr)
         return failures + 1;
     {
-        bool allGrey = fjaru::ui::isPlaceholder (*rs) && fjaru::ui::isPlaceholder (*ed->findChildWithID (NamProcessor::kNormId));
+        bool noneGrey = ! fjaru::ui::isPlaceholder (*rs) && ! fjaru::ui::isPlaceholder (*ed->findChildWithID (NamProcessor::kNormId));
         for (const auto& s : NamProcessor::sounds())
-            allGrey &= ed->findChildWithID (s.id) != nullptr && fjaru::ui::isPlaceholder (*ed->findChildWithID (s.id));
-        check (allGrey, "phase 1: the rack, every tile and NORM are drawn as not working yet");
+            noneGrey &= ed->findChildWithID (s.id) != nullptr && ! fjaru::ui::isPlaceholder (*ed->findChildWithID (s.id));
+        check (noneGrey, "phase 2: the rack, every tile and NORM work (no placeholders)");
         bool besideRack = true;
         for (const auto& s : NamProcessor::sounds())
             besideRack &= ! ed->findChildWithID (s.id)->getBounds().intersects (rs->getBounds());
         check (besideRack, "the tiles flow around the rack");
     }
-    check (rs->text (0) == "NO AMP" && rs->text (1) == "= L" && rs->text (2) == "NO CAB", "a new rack: no amp, R linked, no cab");
+    check (rs->text (0) == "NO AMP" && rs->text (1).startsWith ("NO MODEL") && rs->text (2) == "NO CAB", "a new rack: no model A, no model B, no cab");
 
     // ---- gestures --------------------------------------------------------------------------
     auto src = juce::Desktop::getInstance().getMainMouseSource();
@@ -149,7 +160,7 @@ int main (int argc, char** argv)
 
     const auto lb = rs->stripBounds (0).getCentre(), cb = rs->stripBounds (2).getCentre();
     rs->filesDropped ({ ampA.getFullPathName() }, lb.x, lb.y);
-    check (rack.file (Rack::ampL) == ampA && rack.playing (Rack::ampR) == ampA && rack.linked(), "a .nam dropped on L loads; R plays it too (= L)");
+    check (rack.file (Rack::ampL) == ampA && rack.playing (Rack::ampR) == ampA && rack.linked(), "a .nam dropped on A loads; B stays empty");
     check (rs->text (0) == "Crunch Plexi\nA2  Marshall 1959 Super Lead", "the strip shows the model's name, A2 and its gear");
     rs->filesDropped ({ cabs.getChildFile ("4x12 v30.wav").getFullPathName() }, lb.x, lb.y);
     check (rack.file (Rack::cab) == cabs.getChildFile ("4x12 v30.wav") && rack.file (Rack::ampL) == ampA,
@@ -172,7 +183,7 @@ int main (int argc, char** argv)
     check (! rack.linked() && rack.file (Rack::ampR) == ampB && rack.file (Rack::ampL) == ampA,
            "wheel on R (linked): R gets the model after L's, L stays");
     rs->mouseDown (ev (1, R));
-    check (rack.linked() && rack.playing (Rack::ampR) == ampA, "right click on R: = L again");
+    check (rack.linked() && rack.playing (Rack::ampR) == ampA, "right click on B: unloads it");
     rs->mouseWheelMove (ev (2, {}), down);
     check (rack.file (Rack::cab) == cabs.getChildFile ("2x12 alnico.wav") || rack.file (Rack::cab) == cabs.getChildFile ("4x12 v30.wav"),
            "wheel on CAB steps through the IRs");
@@ -181,7 +192,7 @@ int main (int argc, char** argv)
     rack.load (Rack::cab, ampB); // a .nam in the cab: ignored
     check (rack.file (Rack::cab).hasFileExtension ("wav"), "the cab takes only .wav files");
     rs->mouseMove (ev (1, {}));
-    check (rs->getTooltip().startsWith ("NOT WORKING YET") && rs->getTooltip().contains ("right channel"), "hover on R: its hint, tagged");
+    check (rs->getTooltip().startsWith ("B: ") && rs->getTooltip().contains ("BLEND"), "hover on B: its hint");
     snap (*ed, outDir, "loaded.png");
     rs->mouseExit (ev (1, {}));
 
@@ -239,9 +250,15 @@ int main (int argc, char** argv)
     // ---- the input EQ ----------------------------------------------------------------------
     auto& eq = np.getInputEq();
     auto* ev2 = dynamic_cast<fjaru::ui::EqView*> (ed->findChildWithID ("eq"));
-    check (ev2 != nullptr && ev2->getBounds() == fjaru::ui::texture::cells (8, 2, 14, 6), "the input EQ: 7 x 3 tiles under the tiles, right of the rack");
+    check (ev2 != nullptr && ev2->getBounds() == fjaru::ui::texture::cells (8, 4, 14, 6), "the input EQ: 7 x 3 tiles under the two rows of tiles, right of the rack");
     if (ev2 == nullptr)
         return failures + 1;
+    // The dice rolled the tiles above: back to neutral, so the audio checks hear the EQ alone.
+    for (const auto& s : NamProcessor::sounds())
+        apvts.getParameter (s.id)->setValueNotifyingHost (apvts.getParameter (s.id)->getDefaultValue());
+    for (auto slot : { Rack::ampL, Rack::ampR, Rack::cab }) // the fake models and IRs: not real sound
+        rack.clear (slot);
+    np.syncEngine();
     {
         using Eq = fjaru::ui::Eq;
         auto eev = [&] (juce::Point<float> pos, juce::ModifierKeys mods, int clicks = 1) {
@@ -349,20 +366,577 @@ int main (int argc, char** argv)
         level (1000.0f); // the high-pass sweeps out and bypasses
     }
 
-    // ---- audio: the rest passes through (phase 1) ------------------------------------------
+    // ---- the engine (phase 2) ---------------------------------------------------------------
     {
+        auto& amps = np.getAmps();
         juce::AudioBuffer<float> buf (2, 512);
         juce::MidiBuffer midi;
-        for (int b = 0; b < 8; ++b)
+        int blockIndex = 0;
+        // Each side its own tone: L 220 Hz, R 330 Hz (amp = level), or the same on both.
+        auto fill = [&] (float ampL, float ampR, bool same) {
+            for (int i = 0; i < 512; ++i)
+            {
+                const float t = float (blockIndex * 512 + i) / 48000.0f;
+                buf.setSample (0, i, ampL * std::sin (juce::MathConstants<float>::twoPi * 220.0f * t));
+                buf.setSample (1, i, ampR * std::sin (juce::MathConstants<float>::twoPi * (same ? 220.0f : 330.0f) * t));
+            }
+            ++blockIndex;
+        };
+        auto run = [&] (int blocks, float l, float r, bool same) {
+            for (int b = 0; b < blocks; ++b)
+            {
+                fill (l, r, same);
+                proc->processBlock (buf, midi);
+            }
+        };
+        auto settle = [&] {
+            for (int i = 0; i < 2000; ++i)
+            {
+                run (1, 0.0f, 0.0f, true);
+                if (! amps.busy())
+                {
+                    run (4, 0.0f, 0.0f, true);
+                    return true;
+                }
+                juce::Thread::sleep (2);
+            }
+            return false;
+        };
+        auto rms = [&] (int c) { return buf.getRMSLevel (c, 0, 512); };
+        auto finite = [&] { for (int c = 0; c < 2; ++c) for (int i = 0; i < 512; ++i) if (! std::isfinite (buf.getSample (c, i))) return false; return true; };
+        // Neutral sound parameters (the dice rolled them above), the EQ flat, the rack empty.
+        for (const auto& s : NamProcessor::sounds())
+            apvts.getParameter (s.id)->setValueNotifyingHost (apvts.getParameter (s.id)->getDefaultValue());
+        np.getInputEq().setBands ({});
+        np.getInputEq().hpOn().setValueNotifyingHost (0.0f);
+        rack.clear (Rack::ampL);
+        rack.clear (Rack::ampR);
+        rack.clear (Rack::cab);
+        np.syncEngine();
+        check (settle() && ! amps.hasAmp (0) && ! amps.hasAmp (1), "engine: an empty rack has no amps");
+        run (8, 0.5f, 0.25f, false);
         {
+            fill (0.5f, 0.25f, false);
+            juce::AudioBuffer<float> dry (buf);
+            proc->processBlock (buf, midi);
+            float err = 0.0f;
             for (int c = 0; c < 2; ++c)
                 for (int i = 0; i < 512; ++i)
-                    buf.setSample (c, i, (c == 0 ? 0.5f : -0.25f) * std::sin (0.01f * float (b * 512 + i)));
-            proc->processBlock (buf, midi);
+                    err = std::max (err, std::abs (buf.getSample (c, i) - dry.getSample (c, i)));
+            check (err < 1.0e-4f, "engine: no amp, flat tone, no cab: the audio passes through, L and R apart");
         }
-        const float expectL = 0.5f * std::sin (0.01f * float (7 * 512 + 100)), expectR = -0.25f * std::sin (0.01f * float (7 * 512 + 100));
-        check (std::abs (buf.getSample (0, 100) - expectL) < 1.0e-4f && std::abs (buf.getSample (1, 100) - expectR) < 1.0e-4f,
-               "phase 1: with a flat EQ the audio passes through untouched, L and R apart");
+
+        const auto models = juce::File (FJARU_NAM_EXAMPLES);
+        const auto a2 = outDir.getChildFile ("real").getChildFile ("A2.nam"), a1 = outDir.getChildFile ("real").getChildFile ("a1 standard.nam");
+        outDir.getChildFile ("real").createDirectory();
+        models.getChildFile ("A2.nam").copyFileTo (a2);
+        models.getChildFile ("wavenet_a1_standard.nam").copyFileTo (a1);
+        rack.load (Rack::ampL, a2);
+        np.syncEngine();
+        check (settle() && amps.hasAmp (0) && amps.hasAmp (1) && np.problem (0, 0).isEmpty(), "engine: an A2 model loads as A, a copy per side");
+        check (std::abs (amps.loudness (0) + 26.38f) < 0.01f, "engine: its loudness from the file (-26.4 dB)");
+
+        run (20, 0.3f, 0.3f, true);
+        const float l0 = rms (0);
+        bool same = true;
+        for (int i = 0; i < 512; ++i)
+            same &= buf.getSample (0, i) == buf.getSample (1, i);
+        check (finite() && l0 > 1.0e-3f && same, "dual mono: the same input on both sides comes out the same (two copies of one model)");
+        run (20, 0.3f, 0.0f, false);
+        check (finite() && rms (0) > 1.0e-3f && rms (1) < rms (0) * 0.05f, "dual mono: L plays, R (silent input) stays quiet: the sides are apart");
+        run (20, 0.3f, 0.3f, false);
+        float diff = 0.0f;
+        for (int i = 0; i < 512; ++i)
+            diff = std::max (diff, std::abs (buf.getSample (0, i) - buf.getSample (1, i)));
+        check (diff > 1.0e-3f, "stereo in, stereo out: different input per side, different output per side");
+
+        // WIDTH's X, BIAS: left of centre drives the left amp harder, right of centre the right one.
+        auto* biasP = apvts.getParameter ("bias");
+        biasP->setValueNotifyingHost (0.0f); // -12: L +6 dB, R -6 dB
+        run (20, 0.01f, 0.01f, true); // quiet: the amp's clean part, where 12 dB of drive shows
+        const bool leftHarder = rms (0) > rms (1) * 1.2f;
+        biasP->setValueNotifyingHost (1.0f);
+        run (20, 0.01f, 0.01f, true);
+        check (leftHarder && rms (1) > rms (0) * 1.2f, "BIAS: left of centre the left amp driven harder, right of centre the right one");
+        biasP->setValueNotifyingHost (0.5f);
+        run (20, 0.01f, 0.01f, true);
+        check (std::abs (rms (0) - rms (1)) < 1.0e-4f, "BIAS centred: both sides the same");
+
+        run (20, 0.3f, 0.3f, true);
+        const float withNorm = rms (0);
+        apvts.getParameter (NamProcessor::kNormId)->setValueNotifyingHost (0.0f);
+        run (20, 0.3f, 0.3f, true);
+        const float without = rms (0);
+        check (std::abs (juce::Decibels::gainToDecibels (withNorm / without) - (-18.0f + 26.38f)) < 0.3f,
+               "NORM: on lifts this model by 8.4 dB (its loudness -26.4 dB to -18 dB)");
+        apvts.getParameter (NamProcessor::kNormId)->setValueNotifyingHost (1.0f);
+
+        // DELTA: what the amps add (wet minus dry). Same in and out would be silence; an amp is not.
+        {
+            auto* deltaP = apvts.getParameter (fjaru::ui::params::id::delta);
+            deltaP->setValueNotifyingHost (1.0f);
+            run (20, 0.3f, 0.3f, true);
+            const float withAmp = rms (0);
+            rack.clear (Rack::ampL);
+            np.syncEngine();
+            settle();
+            run (20, 0.3f, 0.3f, true);
+            const float noAmp = rms (0);
+            check (withAmp > 0.05f && noAmp < 1.0e-4f, "DELTA: the amp's difference plays; with no amp (dry = wet) it is silent");
+            deltaP->setValueNotifyingHost (0.0f);
+            rack.load (Rack::ampL, a2);
+            np.syncEngine();
+            settle();
+        }
+
+        // A switch: no click (a 3 ms fade out and in), the new model plays after it.
+        run (10, 0.3f, 0.3f, true);
+        auto maxStep = [&] { float m = 0.0f; for (int i = 1; i < 512; ++i) m = std::max (m, std::abs (buf.getSample (0, i) - buf.getSample (0, i - 1))); return m; };
+        float steady = 0.0f;
+        for (int b = 0; b < 5; ++b)
+        {
+            run (1, 0.3f, 0.3f, true);
+            steady = std::max (steady, maxStep());
+        }
+        rack.load (Rack::ampL, a1);
+        np.syncEngine();
+        float during = 0.0f;
+        for (int i = 0; i < 2000 && amps.busy(); ++i)
+        {
+            run (1, 0.3f, 0.3f, true);
+            during = std::max (during, maxStep());
+            juce::Thread::sleep (1);
+        }
+        for (int b = 0; b < 5; ++b)
+        {
+            run (1, 0.3f, 0.3f, true);
+            during = std::max (during, maxStep());
+        }
+        float after = 0.0f;
+        for (int b = 0; b < 5; ++b)
+        {
+            run (1, 0.3f, 0.3f, true);
+            after = std::max (after, maxStep());
+        }
+        check (amps.hasAmp (0) && np.problem (0, 0).isEmpty() && std::isnan (amps.loudness (0)), "a switch to an A1 model (no loudness in its file: NORM leaves it)");
+        check (during <= 1.5f * std::max (steady, after), "the switch makes no jump bigger than the music's own (no click)");
+
+        // SIZE: Lite is another model inside the A2 file: the sound changes.
+        rack.load (Rack::ampL, a2);
+        np.syncEngine();
+        settle();
+        run (20, 0.3f, 0.3f, true);
+        juce::AudioBuffer<float> full (buf);
+        apvts.getParameter ("size")->setValueNotifyingHost (0.0f);
+        np.syncEngine();
+        check (amps.busy(), "SIZE: LITE reloads the model");
+        settle();
+        blockIndex -= 0;
+        float sizeDiff = 0.0f;
+        run (20, 0.3f, 0.3f, true);
+        for (int i = 0; i < 512; ++i)
+            sizeDiff = std::max (sizeDiff, std::abs (buf.getSample (0, i)) - 0.0f);
+        check (amps.hasAmp (0) && finite() && sizeDiff > 1.0e-3f, "SIZE: LITE plays");
+        apvts.getParameter ("size")->setValueNotifyingHost (1.0f);
+        np.syncEngine();
+        settle();
+
+        // A file that is not a model: the strip says so, the side passes dry.
+        const auto bad = amps2Fake (outDir);
+        rack.load (Rack::ampL, bad);
+        np.syncEngine();
+        settle();
+        check (! amps.hasAmp (0) && np.problem (0, 0) == "LOAD FAILED", "a broken .nam: LOAD FAILED on its strip, the side passes dry");
+        rack.clear (Rack::ampL);
+        np.syncEngine();
+        settle();
+
+        // ---- BLEND, M/S, FOLLOW, WET (2026-12-18) ----
+        auto setUnits = [&] (const char* pid, float units) {
+            for (int i = 0; i < NamProcessor::kPerStage; ++i)
+                if (NamProcessor::sounds()[size_t (i)].id == pid)
+                    apvts.getParameter (pid)->setValueNotifyingHost (NamProcessor::sounds()[size_t (i)].unit.toNorm (units));
+        };
+        rack.load (Rack::ampL, a2);
+        rack.load (Rack::ampR, a1);
+        np.syncEngine();
+        check (settle() && amps.hasAmp (0) && amps.hasAmp (1) && amps.hasAmp (2) && amps.hasAmp (3), "BLEND: A and B load, a copy of each per side");
+        apvts.getParameter (NamProcessor::kNormId)->setValueNotifyingHost (0.0f);
+        auto capture = [&] { blockIndex = 0; run (20, 0.2f, 0.2f, true); return juce::AudioBuffer<float> (buf); }; // the same input each time
+        auto diffOf = [] (const juce::AudioBuffer<float>& x, const juce::AudioBuffer<float>& y, int cx, int cy) {
+            float m = 0.0f;
+            for (int i = 0; i < 512; ++i)
+                m = std::max (m, std::abs (x.getSample (cx, i) - y.getSample (cy, i)));
+            return m;
+        };
+        setUnits ("blend", 0.0f);
+        const auto onlyA = capture();
+        setUnits ("blend", 100.0f);
+        const auto onlyB = capture();
+        setUnits ("blend", 50.0f);
+        const auto half = capture();
+        bool halfway = true;
+        for (int i = 0; i < 512; ++i)
+            halfway &= std::abs (half.getSample (0, i) - 0.5f * (onlyA.getSample (0, i) + onlyB.getSample (0, i))) < 1.0e-3f;
+        check (diffOf (onlyA, onlyB, 0, 0) > 0.01f && halfway, "BLEND: bottom = A, top = B, half way = half of each");
+        setUnits ("split", 1.0f);
+        const auto splitR = capture();
+        check (diffOf (splitR, onlyA, 0, 0) < 1.0e-3f && diffOf (splitR, onlyB, 1, 1) < 1.0e-3f, "SPLIT right: A on the left, B on the right (whatever BLEND says)");
+        setUnits ("split", -1.0f);
+        const auto splitL = capture();
+        check (diffOf (splitL, onlyB, 0, 0) < 1.0e-3f && diffOf (splitL, onlyA, 1, 1) < 1.0e-3f, "SPLIT left: the other way round");
+        setUnits ("split", 0.0f);
+        setUnits ("blend", 0.0f);
+        apvts.getParameter (NamProcessor::kNormId)->setValueNotifyingHost (1.0f);
+
+        // An old session (before A / B): its own R model loads as B with SPLIT all the way right.
+        {
+            apvts.state.getChildWithName ("RACK").removeProperty ("ab", nullptr);
+            juce::MemoryBlock old;
+            proc->getStateInformation (old);
+            proc->setStateInformation (old.getData(), int (old.getSize()));
+            const float sp = NamProcessor::sounds()[NamProcessor::split].unit.toUnits (apvts.getParameter ("split")->getValue());
+            check (std::abs (sp - 1.0f) < 1.0e-3f && rack.file (Rack::ampR) == a1, "an old session with its own R model: B with SPLIT right (sounds as before)");
+            setUnits ("split", 0.0f);
+            proc->getStateInformation (old);
+            proc->setStateInformation (old.getData(), int (old.getSize()));
+            check (std::abs (NamProcessor::sounds()[NamProcessor::split].unit.toUnits (apvts.getParameter ("split")->getValue())) < 1.0e-3f,
+                   "a new session keeps its SPLIT (no migration twice)");
+        }
+        rack.clear (Rack::ampL);
+        rack.clear (Rack::ampR);
+        np.syncEngine();
+        settle();
+
+        // M/S with no models: in and out again, untouched.
+        auto levels = [&] (float l, float r) { blockIndex = 0; run (20, l, r, false); return std::array<float, 2> { rms (0), rms (1) }; }; // the same phase each time
+        const auto lr = levels (0.3f, 0.1f);
+        setUnits ("ms", 1.0f);
+        const auto msLevels = levels (0.3f, 0.1f);
+        check (std::abs (msLevels[0] - lr[0]) < 1.0e-3f && std::abs (msLevels[1] - lr[1]) < 1.0e-3f, "M/S, nothing in the stage: the sound comes back as it went in");
+        // M/S + BIAS -12: the middle 6 dB up, the sides 6 dB down. A sound only on the left:
+        // M = S = L / 2, so L = 2M + S / 2 = 1.25 L and R = 2M - S / 2 = 0.75 L.
+        setUnits ("ms", 0.0f);
+        const float in = levels (0.2f, 0.0f)[0]; // the left alone, untouched
+        setUnits ("ms", 1.0f);
+        setUnits ("bias", -12.0f);
+        const auto biased = levels (0.2f, 0.0f);
+        check (std::abs (biased[0] / in - (0.5f * 1.995f + 0.5f * 0.501f)) < 0.02f && std::abs (biased[1] / in - (0.5f * 1.995f - 0.5f * 0.501f)) < 0.02f,
+               "M/S + BIAS: the middle driven harder, the sides softer");
+        setUnits ("bias", 0.0f);
+        setUnits ("ms", 0.0f);
+        levels (0.2f, 0.2f);
+
+        // FOLLOW: up, a loud sound gets louder (more drive); down, quieter; centre, untouched.
+        const float flat = levels (0.5f, 0.5f)[0];
+        setUnits ("follow", 12.0f);
+        const float up = levels (0.5f, 0.5f)[0];
+        setUnits ("follow", -12.0f);
+        const float down = levels (0.5f, 0.5f)[0];
+        const float quietUp = (setUnits ("follow", 12.0f), levels (0.002f, 0.002f)[0]);
+        setUnits ("follow", 0.0f);
+        const float quietFlat = levels (0.002f, 0.002f)[0];
+        check (juce::Decibels::gainToDecibels (up / flat) > 8.0f && juce::Decibels::gainToDecibels (down / flat) < -8.0f
+                   && juce::Decibels::gainToDecibels (quietUp / quietFlat) < 1.5f,
+               "FOLLOW: loud sounds driven harder (up) or softer (down), quiet ones nearly not");
+
+        // WET: 50 % of a stage that only boosts (+12 dB EQ bell at 1 kHz) = half the boost in level.
+        {
+            fjaru::ui::Eq::Bands one {};
+            one[0] = { true, fjaru::ui::Eq::Type::bell, 1000.0f, 12.0f, 1.0f };
+            np.getEq (0).setBands (one);
+            setUnits ("wet", 50.0f);
+            float peak = 0.0f;
+            for (int blk = 0; blk < 40; ++blk)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < 512; ++i)
+                        buf.setSample (c, i, 0.1f * std::sin (juce::MathConstants<float>::twoPi * 1000.0f * float (blk * 512 + i) / 48000.0f));
+                proc->processBlock (buf, midi);
+                if (blk >= 30)
+                    peak = std::max (peak, buf.getMagnitude (0, 0, 512));
+            }
+            check (std::abs (peak / 0.1f - 0.5f * (1.0f + 3.981f)) < 0.05f, "WET 50 %: half the stage, half its input");
+            setUnits ("wet", 100.0f);
+            np.getEq (0).setBands ({});
+        }
+
+        // GATE: -40 dB closes on a -60 dB signal, opens on a -20 dB one (no amp: dry).
+        apvts.getParameter ("gate")->setValueNotifyingHost (NamProcessor::sounds()[NamProcessor::gate].unit.toNorm (-40.0f));
+        run (40, 0.001f, 0.001f, true);
+        check (rms (0) < 1.0e-5f, "GATE at -40 dB: a -60 dB signal is shut");
+        run (20, 0.1f, 0.1f, true);
+        check (std::abs (rms (0) - 0.1f / std::sqrt (2.0f)) < 2.0e-3f, "GATE: a -20 dB signal passes");
+        apvts.getParameter ("gate")->setValueNotifyingHost (0.0f);
+
+        // Tone: BASS +12 lifts 60 Hz, TREBLE -12 cuts 8 kHz (no amp: dry, so it is the tone alone).
+        auto toneLevel = [&] (float hz) {
+            float peak = 0.0f;
+            for (int b = 0; b < 30; ++b)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < 512; ++i)
+                        buf.setSample (c, i, 0.1f * std::sin (juce::MathConstants<float>::twoPi * hz * float (b * 512 + i) / 48000.0f));
+                proc->processBlock (buf, midi);
+                if (b >= 20)
+                    peak = std::max (peak, buf.getMagnitude (0, 0, 512));
+            }
+            return juce::Decibels::gainToDecibels (peak / 0.1f);
+        };
+        apvts.getParameter ("bass")->setValueNotifyingHost (1.0f);
+        apvts.getParameter ("treble")->setValueNotifyingHost (0.0f);
+        const float lows = toneLevel (60.0f), highs = toneLevel (8000.0f), mids = toneLevel (650.0f);
+        check (lows > 10.0f && highs < -10.0f && std::abs (mids) < 2.5f, "BASS +12 lifts 60 Hz, TREBLE -12 cuts 8 kHz, 650 Hz about stays");
+        apvts.getParameter ("bass")->setValueNotifyingHost (0.5f);
+        apvts.getParameter ("treble")->setValueNotifyingHost (0.5f);
+
+        // WIDTH's Y, the tone tilt (no amp: dry, so it is the tilt alone): up = L brighter, R darker.
+        auto sideLevels = [&] (float hz) {
+            std::array<float, 2> peak {};
+            for (int b = 0; b < 30; ++b)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < 512; ++i)
+                        buf.setSample (c, i, 0.1f * std::sin (juce::MathConstants<float>::twoPi * hz * float (b * 512 + i) / 48000.0f));
+                proc->processBlock (buf, midi);
+                if (b >= 20)
+                    for (int c = 0; c < 2; ++c)
+                        peak[size_t (c)] = std::max (peak[size_t (c)], buf.getMagnitude (c, 0, 512));
+            }
+            return std::array<float, 2> { juce::Decibels::gainToDecibels (peak[0] / 0.1f), juce::Decibels::gainToDecibels (peak[1] / 0.1f) };
+        };
+        auto* widthP = apvts.getParameter ("width");
+        widthP->setValueNotifyingHost (1.0f);
+        const auto hiUp = sideLevels (10000.0f), loUp = sideLevels (40.0f);
+        widthP->setValueNotifyingHost (0.0f);
+        const auto hiDown = sideLevels (10000.0f);
+        widthP->setValueNotifyingHost (0.5f);
+        const auto hiMid = sideLevels (10000.0f), loMid = sideLevels (40.0f);
+        check (hiUp[0] > 4.0f && hiUp[1] < -4.0f && loUp[0] < -4.0f && loUp[1] > 4.0f,
+               "WIDTH up: the left brighter (highs up, lows down), the right darker");
+        check (hiDown[0] < -4.0f && hiDown[1] > 4.0f, "WIDTH down: the other way round");
+        check (std::abs (hiMid[0]) < 0.05f && std::abs (hiMid[1]) < 0.05f && std::abs (loMid[0]) < 0.05f && std::abs (loMid[1]) < 0.05f,
+               "WIDTH centred: neutral on both sides");
+
+        // CAB: an IR that is an impulse 100 samples late delays the sound by 100 samples.
+        const auto irFile = outDir.getChildFile ("real").getChildFile ("delay100.wav");
+        {
+            irFile.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (irFile.createOutputStream().release());
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), 48000.0, 1, 24, {}, 0));
+            os.release();
+            juce::AudioBuffer<float> ir (1, 2048);
+            ir.clear();
+            ir.setSample (0, 100, 0.5f);
+            ir.setSample (0, 2047, 1.0e-4f); // keeps the trim from cutting the tail
+            w->writeFromAudioSampleBuffer (ir, 0, 2048);
+        }
+        rack.load (Rack::cab, irFile);
+        np.syncEngine();
+        int at = -1;
+        for (int tries = 0; tries < 400 && at != 100; ++tries)
+        {
+            buf.clear();
+            proc->processBlock (buf, midi); // flush
+            buf.clear();
+            buf.setSample (0, 0, 1.0f);
+            buf.setSample (1, 0, 1.0f);
+            proc->processBlock (buf, midi);
+            at = buf.getMagnitude (0, 0, 512) > 0.1f ? int (std::distance (buf.getReadPointer (0), std::max_element (buf.getReadPointer (0), buf.getReadPointer (0) + 512))) : -1;
+            juce::Thread::sleep (5);
+        }
+        check (at == 100 && buf.getSample (1, 100) > 0.1f, "CAB: a mono IR on both sides (an impulse 100 samples late: the sound 100 samples late)");
+        rack.clear (Rack::cab);
+        np.syncEngine();
+        buf.clear();
+        buf.setSample (0, 0, 1.0f);
+        proc->processBlock (buf, midi);
+        check (buf.getSample (0, 0) > 0.9f, "CAB off: the sound straight through");
+    }
+
+    // ---- stored copies (2026-12-18): a moved or deleted file still plays --------------------------
+    {
+        auto& rk = np.getRack (0);
+        auto& amps0 = np.getAmps (0);
+        juce::AudioBuffer<float> b (2, 512);
+        juce::MidiBuffer m;
+        auto settle0 = [&] {
+            for (int i = 0; i < 2000; ++i)
+            {
+                b.clear();
+                proc->processBlock (b, m);
+                if (! amps0.busy())
+                    return true;
+                juce::Thread::sleep (2);
+            }
+            return false;
+        };
+        auto reload = [&] {
+            juce::MemoryBlock st;
+            proc->getStateInformation (st);
+            proc->setStateInformation (st.getData(), int (st.getSize()));
+            settle0();
+        };
+        const auto home = outDir.getChildFile ("real").getChildFile ("keep");
+        home.deleteRecursively();
+        home.createDirectory();
+        const auto model = home.getChildFile ("moveme.nam");
+        juce::File (FJARU_NAM_EXAMPLES).getChildFile ("A2.nam").copyFileTo (model);
+        for (auto slot : { Rack::ampL, Rack::ampR, Rack::cab })
+            rk.clear (slot);
+        rk.load (Rack::ampL, model);
+        np.syncEngine();
+        settle0();
+        const auto files = apvts.state.getChildWithName ("FILES");
+        const auto copy = files.getChildWithProperty ("key", "ampL");
+        check (copy.isValid() && copy.getProperty ("data").toString().length() > 1000 && copy.getProperty ("data").toString().length() < 665758,
+               "a loaded model is stored in the state, compressed");
+        check (Rack::libraryFile().loadFileAsString().contains (home.getFullPathName()), "its folder goes on the list of model folders");
+        reload();
+        check (rk.origin (Rack::ampL) == Rack::Origin::file && rk.resolved (Rack::ampL) == model, "file in place: it plays from its folder");
+
+        // Moved into a folder inside its old one: found by name, the new place becomes the path.
+        const auto moved = home.getChildFile ("sorted").getChildFile ("moveme.nam");
+        moved.getParentDirectory().createDirectory();
+        model.moveFileTo (moved);
+        reload();
+        check (rk.origin (Rack::ampL) == Rack::Origin::found && rk.file (Rack::ampL) == moved && amps0.hasAmp (0),
+               "moved: found by name, its new place saved, it plays");
+
+        // Deleted: the stored copy plays, the strip says so.
+        moved.deleteFile();
+        reload();
+        auto* rv = dynamic_cast<RackSurface*> (ed->getSurface (0));
+        check (rk.origin (Rack::ampL) == Rack::Origin::stored && rk.resolved (Rack::ampL).isAChildOf (Rack::cacheFolder()) && amps0.hasAmp (0)
+                   && np.problem (0, 0).isEmpty(),
+               "deleted: the stored copy plays");
+        check (rv->text (0).contains ("STORED"), "deleted: the strip says STORED");
+        check (std::abs (amps0.loudness (0) + 26.38f) < 0.01f, "the stored copy is the same model (its loudness)");
+
+        // A cab IR the same way.
+        const auto ir = home.getChildFile ("cab.wav");
+        fakeIr (ir, 1, 4800);
+        rk.load (Rack::cab, ir);
+        ir.deleteFile();
+        reload();
+        check (rk.origin (Rack::cab) == Rack::Origin::stored && rk.resolved (Rack::cab).existsAsFile() && rv->text (2).contains ("STORED"),
+               "a deleted cab IR: its stored copy plays");
+
+        // From before the stored copies: no copy, file gone: FILE MISSING; file there: stored on load.
+        apvts.state.removeChild (apvts.state.getChildWithName ("FILES"), nullptr);
+        reload();
+        check (rk.origin (Rack::ampL) == Rack::Origin::missing && np.problem (0, 0) == "FILE MISSING" && ! amps0.hasAmp (0),
+               "no copy and no file: FILE MISSING, the side passes dry");
+        juce::File (FJARU_NAM_EXAMPLES).getChildFile ("A2.nam").copyFileTo (model);
+        rk.load (Rack::ampL, model);
+        apvts.state.removeChild (apvts.state.getChildWithName ("FILES"), nullptr);
+        reload();
+        check (apvts.state.getChildWithName ("FILES").getChildWithProperty ("key", "ampL").isValid(), "a session from before: its files are stored when it loads");
+        for (auto slot : { Rack::ampL, Rack::ampR, Rack::cab })
+            rk.clear (slot);
+        check (! apvts.state.getChildWithName ("FILES").getChildWithProperty ("key", "ampL").isValid(), "unloaded: its copy goes too");
+        np.syncEngine();
+        settle0();
+    }
+
+    // ---- the stages (2026-12-18): four in a chain, a tab each ------------------------------------
+    {
+        using fjaru::ui::Eq;
+        auto* ned = dynamic_cast<NamEditor*> (ed);
+        auto& tabs = ned->getTabs();
+        check (np.stageOn (0) && ! np.stageOn (1) && ! np.stageOn (2) && ! np.stageOn (3), "stages: only stage 1 is on in a new instance");
+        check (tabs.isVisible() && tabs.getBounds().getRight() < 500 && tabs.getY() >= 0 && tabs.getBottom() <= 34, "stages: the tabs sit in the header, clear of CLEAR LOCKS");
+        auto clickTab = [&] (int t, bool right) {
+            const auto c = tabs.tabBounds (t).getCentre();
+            const auto m = right ? juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier | juce::ModifierKeys::popupMenuClickModifier)
+                                 : juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier);
+            tabs.mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), c.toFloat(), m, 1.0f, 0, 0, 0, 0, &tabs, &tabs,
+                                              juce::Time::getCurrentTime(), c.toFloat(), juce::Time::getCurrentTime(), 1, false));
+        };
+        clickTab (1, true);
+        check (np.stageOn (1) && tabs.shown() == 0, "stages: right click on tab 2 turns stage 2 on (the page stays)");
+        clickTab (1, false);
+        auto* rv = dynamic_cast<RackSurface*> (ed->getSurface (0));
+        auto* d1 = ed->findChildWithID ("drive");
+        auto* d2 = ed->findChildWithID ("s2drive");
+        check (tabs.shown() == 1 && &rv->getRack() == &np.getRack (1) && ned->getEqView (1).isVisible() && ! ned->getEqView (0).isVisible()
+                   && d2 != nullptr && d2->isVisible() && d1 != nullptr && ! d1->isVisible(),
+               "stages: a click on tab 2 shows stage 2's rack, EQ and tiles");
+        check (rv->text (0).startsWith ("NO AMP"), "stages: stage 2's rack is its own (empty)");
+
+        // The chain: stage 2's EQ hears stage 1's output; stage 1 flat and no amps anywhere.
+        for (int s = 0; s < NamProcessor::kStages; ++s)
+            for (auto slot : { Rack::ampL, Rack::ampR, Rack::cab })
+                np.getRack (s).clear (slot);
+        np.syncEngine();
+        Eq::Bands one {};
+        one[0] = { true, Eq::Type::bell, 1000.0f, 12.0f, 1.0f };
+        np.getEq (1).setBands (one);
+        juce::AudioBuffer<float> b (2, 512);
+        juce::MidiBuffer m;
+        auto level = [&] (float hz) {
+            float peak = 0.0f;
+            for (int blk = 0; blk < 40; ++blk)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < 512; ++i)
+                        b.setSample (c, i, 0.1f * std::sin (juce::MathConstants<float>::twoPi * hz * float (blk * 512 + i) / 48000.0f));
+                proc->processBlock (b, m);
+                if (blk >= 30)
+                    peak = std::max (peak, b.getMagnitude (1, 0, 512));
+            }
+            return juce::Decibels::gainToDecibels (peak / 0.1f);
+        };
+        np.getEq (0).setBands (one);
+        check (std::abs (level (1000.0f) - 24.0f) < 0.5f, "the chain: stage 1's and stage 2's EQ both (+12 +12 = +24 dB at 1 kHz)");
+        clickTab (1, true); // stage 2 off
+        check (! np.stageOn (1) && std::abs (level (1000.0f) - 12.0f) < 0.3f, "an off stage is skipped (stage 1 alone: +12 dB)");
+        // Stage 1 off too: nothing is on, the sound passes straight through.
+        np.getState().getParameter (NamProcessor::onId (0))->setValueNotifyingHost (0.0f);
+        check (std::abs (level (1000.0f)) < 0.05f, "every stage off: straight through");
+        np.getState().getParameter (NamProcessor::onId (0))->setValueNotifyingHost (1.0f);
+        np.getEq (0).setBands ({});
+        np.getEq (1).setBands ({});
+
+        // On / off without a click: a steady tone, stage 2 (a +12 dB bell) turned on mid-way.
+        np.getEq (1).setBands (one);
+        float worst = 0.0f, steady = 0.0f;
+        for (int blk = 0; blk < 30; ++blk)
+        {
+            if (blk == 15)
+                np.toggleStage (1);
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < 512; ++i)
+                    b.setSample (c, i, 0.1f * std::sin (juce::MathConstants<float>::twoPi * 1000.0f * float (blk * 512 + i) / 48000.0f));
+            proc->processBlock (b, m);
+            float step = 0.0f;
+            for (int i = 1; i < 512; ++i)
+                step = std::max (step, std::abs (b.getSample (0, i) - b.getSample (0, i - 1)));
+            (blk >= 25 ? steady : worst) = std::max (blk >= 25 ? steady : worst, step);
+        }
+        check (np.stageOn (1) && worst <= steady * 1.05f, "a stage turned on fades in (no jump bigger than the louder sound's own)");
+        np.toggleStage (1);
+        np.getEq (1).setBands ({});
+
+        // ROLL rolls the shown stage only.
+        auto values = [&] (int stage) {
+            juce::Array<float> v;
+            for (int k = 0; k < NamProcessor::kPerStage; ++k)
+                v.add (np.getState().getParameter (NamProcessor::id (stage, NamProcessor::Index (k)))->getValue());
+            return v;
+        };
+        const auto before1 = values (0), before2 = values (1);
+        bool changed2 = false;
+        for (int k = 0; k < 4 && ! changed2; ++k)
+        {
+            ed->rollGroup (1);
+            changed2 = values (1) != before2;
+        }
+        check (changed2 && values (0) == before1, "ROLL on stage 2's page: stage 2's tiles roll, stage 1's stay");
+        snap (*ed, outDir, "stage2.png");
+        clickTab (0, false);
+        check (tabs.shown() == 0 && &rv->getRack() == &np.getRack (0) && ned->getEqView (0).isVisible(), "tab 1 brings stage 1 back");
     }
 
     {

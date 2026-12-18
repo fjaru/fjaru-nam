@@ -1,0 +1,88 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include <juce_core/juce_core.h>
+
+namespace nam
+{
+class DSP;
+}
+
+/** A stage's amps (fjaru-nam): two models, A and B, each as two copies, one per side (dual mono):
+    four NAM models at most (A-L, A-R, B-L, B-R; slot = model * 2 + side). Each side hears A and B
+    blended by its own weight (setBlend); a model a side does not hear is not run.
+
+    Loading is slow (parsing, building, prewarming), so it happens on the engine's own thread:
+    the message thread asks for what should play (request), the loader builds it and hands it to
+    the audio thread lock-free. The audio thread swaps at a block boundary with a short fade out
+    and in (~3 ms each, no crossfade: the user chose that, 2026-12-18), and passes the old amps
+    back to the loader to be freed there. Nothing on the audio thread allocates or waits.
+
+    No model A: that path passes its input through (dry). No model B: B is not heard. */
+class AmpEngine
+{
+public:
+    struct Request
+    {
+        juce::File a, b;   // an empty file: no model
+        float size = 1.0f;      // A2: 0 = Lite, 1 = Full (SetSlimmableSize)
+    };
+
+    AmpEngine();
+    ~AmpEngine();
+
+    // ---- message thread ---------------------------------------------------------------------
+    /** What should play. Only the newest request counts; the same request again does nothing. */
+    void request (const Request&);
+    /** Is a load running or waiting for the audio thread (tests: wait for it). */
+    bool busy() const;
+    /** A model's problem (0 = A, 1 = B), for its strip ("" = fine): a file that did not load, a
+        wrong sample rate. */
+    juce::String problem (int model) const;
+
+    // ---- not concurrent with process() (prepareToPlay) ------------------------------------------
+    void prepare (double sampleRate, int maxBlock);
+
+    // ---- audio thread ---------------------------------------------------------------------------
+    /** How much of B each side hears (0 = A only, 1 = B only); glides (~20 ms). */
+    void setBlend (float left, float right) noexcept { blendTarget = { left, right }; }
+    /** Runs the amps in place on the first 1 or 2 channels (n <= the prepared block size).
+        norm: each model brought to normTargetDb by the loudness in its file (NORM); its gain
+        changes with the model inside the swap's fade, and glides (~30 ms) when norm flips. */
+    void process (float* const* channels, int numChannels, int n, bool norm, float normTargetDb) noexcept;
+    /** A slot's model loudness (dB, from the file), or NAN when unknown / no model. */
+    float loudness (int slot) const noexcept;
+    bool hasAmp (int slot) const noexcept;
+    static constexpr int kSlots = 4; // A-L, A-R, B-L, B-R
+
+private:
+    struct State;
+    class Loader;
+    void retire (State*) noexcept;
+    void freeTrash(); // the loader thread (and the destructor)
+
+    std::mutex requestMutex; // message thread vs prepareToPlay
+    Request last;
+    bool hasRequest = false;
+    std::unique_ptr<Loader> loader; // last: it stops first
+    std::atomic<State*> incoming { nullptr };
+    State* current = nullptr;
+    // The audio thread's old states, freed by the loader (single producer, single consumer).
+    static constexpr int kTrash = 16;
+    std::array<std::atomic<State*>, kTrash> trash {};
+    double rate = 48000.0;
+    int block = 512;
+    // The swap's fade: gain 0..1, step per sample; out (-) until 0, then swap, then in (+).
+    float fade = 1.0f;
+    bool fadingOut = false;
+    std::array<float, kSlots> normNow { 1.0f, 1.0f, 1.0f, 1.0f }; // the NORM gain per slot, gliding
+    std::array<float, 2> blendTarget {}, blendNow {};              // B's weight per side
+    std::vector<float> scratch[kSlots];
+
+    friend class Loader;
+};

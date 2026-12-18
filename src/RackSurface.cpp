@@ -12,7 +12,7 @@ namespace tx = fjaru::ui::texture;
 
 namespace
 {
-const char* tags[] { "L", "R", "CAB" };
+const char* tags[] { "A", "B", "CAB" };
 
 juce::Colour stripColour (int strip)
 {
@@ -20,13 +20,25 @@ juce::Colour stripColour (int strip)
 }
 } // namespace
 
-RackSurface::RackSurface (Rack& r) : rack (r)
+RackSurface::RackSurface (Rack& r) : rack (&r)
 {
-    rack.addChangeListener (this);
+    rack->addChangeListener (this);
     pickFile = [this] (int strip) { openPicker (strip); };
 }
 
-RackSurface::~RackSurface() { rack.removeChangeListener (this); }
+RackSurface::~RackSurface() { rack->removeChangeListener (this); }
+
+void RackSurface::setRack (Rack& r)
+{
+    if (&r == rack)
+        return;
+    rack->removeChangeListener (this);
+    rack = &r;
+    rack->addChangeListener (this);
+    shownProblems = {};
+    hover (hovered);
+    repaint();
+}
 
 juce::Rectangle<int> RackSurface::stripBounds (int strip) const
 {
@@ -78,13 +90,17 @@ const RackSurface::Info& RackSurface::info (const juce::File& f)
 juce::String RackSurface::text (int strip)
 {
     const auto s = Rack::Slot (strip);
-    if (s == Rack::ampR && rack.linked())
-        return "= L";
-    const auto f = rack.file (s);
+    if (s == Rack::ampR && rack->linked())
+        return "NO MODEL\nBLEND A SECOND IN";
+    const auto f = rack->file (s);
     if (f == juce::File())
         return s == Rack::cab ? "NO CAB" : "NO AMP";
-    const auto& i = info (f);
-    return i.name + "\n" + i.detail;
+    // The file that plays (moved: found by name; gone: the stored copy), named as the saved one.
+    const auto played = rack->resolved (s);
+    if (played == juce::File())
+        return f.getFileNameWithoutExtension() + "\n";
+    const auto& i = info (played);
+    return i.name + "\n" + (rack->origin (s) == Rack::Origin::stored ? "STORED  " : "") + i.detail;
 }
 
 void RackSurface::paint (juce::Graphics& g)
@@ -101,7 +117,7 @@ void RackSurface::paint (juce::Graphics& g)
         const int strip = (row - row0) / kStripBlocks;
         if (strip < 0 || strip >= Rack::numSlots)
             return std::optional<tx::Block>();
-        const bool filled = rack.file (Rack::Slot (strip)) != juce::File();
+        const bool filled = rack->file (Rack::Slot (strip)) != juce::File();
         auto b = tx::backdrop (col, row, 0);
         b.colour = stripColour (strip);
         if (col - col0 < 2)
@@ -115,7 +131,7 @@ void RackSurface::paint (juce::Graphics& g)
     {
         const auto r = stripBounds (s);
         const auto colour = stripColour (s);
-        const bool filled = rack.file (Rack::Slot (s)) != juce::File();
+        const bool filled = rack->file (Rack::Slot (s)) != juce::File();
         auto tag = r.withWidth (kStripBlocks * tx::step - tx::gutter);
         g.setColour (colour.withAlpha (filled ? 0.30f : 0.12f));
         g.fillRect (tag);
@@ -126,6 +142,7 @@ void RackSurface::paint (juce::Graphics& g)
 
         auto body = r.withTrimmedLeft (tag.getWidth() + 10).withTrimmedRight (6);
         const auto lines = juce::StringArray::fromLines (text (s));
+        const auto trouble = problemOf != nullptr ? problemOf (s) : juce::String();
         if (lines.size() == 1)
         {
             g.setColour (st::textDim);
@@ -136,9 +153,9 @@ void RackSurface::paint (juce::Graphics& g)
             g.setColour (st::light);
             g.setFont (juce::Font (st::ui (19.0f)));
             g.drawText (lines[0], body.withTrimmedTop (8).withHeight (22), juce::Justification::centredLeft, false);
-            g.setColour (st::textDim);
+            g.setColour (trouble.isEmpty() ? st::textDim : st::signalRed);
             g.setFont (juce::Font (st::ui (14.0f)));
-            g.drawText (lines[1], body.withTrimmedTop (32).withHeight (18), juce::Justification::centredLeft, false);
+            g.drawText (trouble.isEmpty() ? lines[1] : trouble, body.withTrimmedTop (32).withHeight (18), juce::Justification::centredLeft, false);
         }
         if (s == hovered)
         {
@@ -151,14 +168,27 @@ void RackSurface::paint (juce::Graphics& g)
 juce::String RackSurface::hint (int strip) const
 {
     static const juce::String hints[] {
-        "L: the amp on the left channel (a .nam model). Click: pick a file. Wheel: the next / previous model in its folder.\n"
-        "Right click: unload. Drop a .nam here to load it. The dice picks a random model from this folder.",
-        "R: the amp on the right channel. \"= L\": the same model as the left (a stereo sound stays stereo).\n"
-        "Click: pick another model (two amps, wide from mono too). Wheel: step through its folder. Right click: back to = L.",
+        "A: the amp model (a .nam), one copy per side (a stereo sound stays stereo). Click: pick a file.\n"
+        "Wheel: the next / previous model in its folder. Right click: unload. The dice picks a random model from this folder.",
+        "B: a second model, mixed with A by BLEND (up / down), or one per side by BLEND's SPLIT (across).\n"
+        "Click: pick a file. Wheel: step through its folder (A's when empty). Right click: unload.",
         "CAB: a speaker cabinet, an impulse response (.wav) after both amps (a mono IR on each side, a stereo IR L / R).\n"
         "Click: pick a file. Wheel: the next / previous IR in its folder. Right click: off. Drop a .wav anywhere on the rack.",
     };
     return strip < 0 ? juce::String() : fjaru::ui::placeholderHint (*this, hints[strip]);
+}
+
+void RackSurface::frame (const fjaru::ui::Frame&)
+{
+    // Problems arrive when a load finishes (the engine's thread): redraw when they change.
+    juce::String now;
+    for (int s = 0; s < Rack::numSlots && problemOf != nullptr; ++s)
+        now << problemOf (s) << "|";
+    if (now != shownProblems)
+    {
+        shownProblems = now;
+        repaint();
+    }
 }
 
 void RackSurface::hover (int strip)
@@ -180,7 +210,7 @@ void RackSurface::mouseDown (const juce::MouseEvent& e)
     if (s < 0)
         return;
     if (e.mods.isPopupMenu())
-        rack.clear (Rack::Slot (s));
+        rack->clear (Rack::Slot (s));
     else if (e.mods.isLeftButtonDown() && pickFile)
         pickFile (s);
 }
@@ -195,7 +225,7 @@ void RackSurface::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
     const int steps = int (wheelRest);
     wheelRest -= float (steps);
     if (steps != 0)
-        rack.step (Rack::Slot (s), -steps); // wheel down (negative) = next
+        rack->step (Rack::Slot (s), -steps); // wheel down (negative) = next
 }
 
 bool RackSurface::isInterestedInFileDrag (const juce::StringArray& files)
@@ -213,22 +243,22 @@ void RackSurface::filesDropped (const juce::StringArray& files, int x, int y)
     {
         const juce::File f (path);
         if (f.hasFileExtension ("wav"))
-            rack.load (Rack::cab, f);
+            rack->load (Rack::cab, f);
         else if (f.hasFileExtension ("nam"))
-            rack.load (at == Rack::cab ? Rack::ampL : Rack::Slot (at), f);
+            rack->load (at == Rack::cab ? Rack::ampL : Rack::Slot (at), f);
     }
 }
 
 void RackSurface::openPicker (int strip)
 {
     const auto s = Rack::Slot (strip);
-    const auto now = rack.playing (s);
+    const auto now = rack->playing (s);
     chooser = std::make_unique<juce::FileChooser> (s == Rack::cab ? "Cab impulse response" : juce::String ("Amp model (") + tags[strip] + ")",
                                                    now == juce::File() ? juce::File() : now.getParentDirectory(),
                                                    s == Rack::cab ? "*.wav" : "*.nam");
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                           [this, s] (const juce::FileChooser& fc) {
                               if (fc.getResult() != juce::File())
-                                  rack.load (s, fc.getResult());
+                                  rack->load (s, fc.getResult());
                           });
 }

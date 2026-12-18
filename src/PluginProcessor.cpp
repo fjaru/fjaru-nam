@@ -64,6 +64,13 @@ std::vector<Sound> stageSounds()
                 "instead (back to left / right before the cab): WIDTH, BIAS and SPLIT then tilt middle vs sides.")
             .keepsDefault (0.85f)
             .notOnPads(),
+        linear ("crackle", "Crackle", 0.0f, 300.0f, 0.0f, "%",
+                "CRACKLE: what a wild module (a plasma tube, an arc) does randomly, which its model averages\n"
+                "away: the arc's fizz, lit more often the harder it is played. 100 %: as measured, 0 (the default): none,\n"
+                "up to 300 %. Only for models that carry a crackle profile (nam-capture's crackle tool;\n"
+                "their strip says CRACKLE); others have none.")
+            .rollsIn (50.0f, 200.0f)
+            .keepsDefault (0.5f),
     };
 }
 } // namespace
@@ -280,10 +287,10 @@ void NamProcessor::runChunk (Stage& st, int index, float* const* ch, int chans, 
     st.inputGain.setTargetValue (juce::Decibels::decibelsToGain (gainDb));
     const float clipMix = juce::jlimit (0.0f, 1.0f, gainDb / 6.0f);
     float clipHit = 0.0f;
-    const float followDb = units (follow), speed = units (speed) / 100.0f; // 0 snappy .. 1 slow
+    const float followDb = units (follow), slow = units (speed) / 100.0f; // 0 snappy .. 1 slow
     const bool following = std::abs (followDb) > 0.01f;
-    const float attack = 1.0f - std::exp (-1.0f / float (sr * 0.001 * std::pow (30.0, speed))),     // 1 .. 30 ms
-                release = 1.0f - std::exp (-1.0f / float (sr * 0.040 * std::pow (20.0, speed)));    // 40 .. 800 ms
+    const float attack = 1.0f - std::exp (-1.0f / float (sr * 0.001 * std::pow (30.0, slow))),     // 1 .. 30 ms
+                release = 1.0f - std::exp (-1.0f / float (sr * 0.040 * std::pow (20.0, slow)));    // 40 .. 800 ms
     for (int i = 0; i < n; ++i)
     {
         float peak = std::abs (ch[0][i]);
@@ -334,6 +341,7 @@ void NamProcessor::runChunk (Stage& st, int index, float* const* ch, int chans, 
     const float wl = sp >= 0.0f ? bl + (0.0f - bl) * sp : bl + (1.0f - bl) * -sp;
     const float wr = sp >= 0.0f ? bl + (1.0f - bl) * sp : bl + (0.0f - bl) * -sp;
     st.amps.setBlend (wl, wr);
+    st.amps.setCrackle (units (crackle) / 100.0f);
     st.amps.process (ch, chans, n, normParam->load() > 0.5f, kNormTargetDb);
 
     st.tone.set (units (bass), units (mid), units (treble));

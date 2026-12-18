@@ -1,6 +1,7 @@
 #include "PluginEditor.h"
 
 #include "RackSurface.h"
+#include "Textures.h"
 #include "fjaru_ui/Placeholder.h"
 #include "fjaru_ui/Texture.h"
 
@@ -9,9 +10,11 @@ namespace st = fjaru::ui::style;
 NamEditor::NamEditor (NamProcessor& p)
     : Editor (p, p.getCore(), NamProcessor::sounds(), "fjaru-nam"), proc (p), tabs (p)
 {
-    // fjaru-nam's scheme: hazard orange (the left amp), cobalt (the right amp), rust, Volt.
-    st::setScheme ({ juce::Colour (0xffff6a1f), juce::Colour (0xff2f7bff), juce::Colour (0xffa8380a), st::volt });
-    fjaru::ui::texture::setCurrent (fjaru::ui::texture::codec());
+    // fjaru-nam's look (user, 2026-12-18): BLOOD (deep red, bone, the red's own deep shade, Volt)
+    // on its own STATIC texture (grain, src/Textures.h).
+    const juce::Colour blood (0xffb3263f);
+    st::setScheme ({ blood, juce::Colour (0xffe8e2d0), st::dim (blood, 0.45f), st::volt });
+    fjaru::ui::texture::setCurrent (namtex::staticGrain());
     setTileGrid();
     setOnePage();
     setSurface (0, std::make_unique<RackSurface> (p.getRack()));
@@ -28,7 +31,6 @@ NamEditor::NamEditor (NamProcessor& p)
         addSteppedSlider (NamProcessor::id (s, NamProcessor::ms));
         addWideSlider (NamProcessor::id (s, NamProcessor::gain)); // TONE's wide GAIN (layoutSections: 8 x 2)
         eqViews[size_t (s)] = std::make_unique<fjaru::ui::EqView> (p.getEq (s));
-        eqViews[size_t (s)]->showSpectrum (true); // the analyser (the kit's, opt-in)
         addChildComponent (*eqViews[size_t (s)]);
     }
     addColumnSwitch (NamProcessor::kNormId, "Norm",
@@ -59,7 +61,7 @@ void NamEditor::showStage (int stage)
         rackView->setRack (proc.getRack (stage));
     for (int s = 0; s < NamProcessor::kStages; ++s)
         eqViews[size_t (s)]->setVisible (s == stage);
-    glitch.follow (stage, dynamic_cast<juce::Slider*> (findChildWithID (NamProcessor::id (stage, NamProcessor::gain))));
+    glitch.follow (dynamic_cast<juce::Slider*> (findChildWithID (NamProcessor::id (stage, NamProcessor::gain))));
 }
 
 void NamEditor::frameTick (const fjaru::ui::Frame& f) { glitch.frame (f); }
@@ -77,7 +79,7 @@ void NamEditor::layoutSections()
     //   rows 1-6   the rack (A, B, CAB)       rows 1-2: DRIVE WIDTH BLEND FOLLOW GATE WET, SIZE / STEREO
     //   row 3                                 IN EQ (8..23)
     //   row 7      TONE (0..7)                rows 4-11: the stage's EQ
-    //   rows 8-9   BASS MID TREBLE
+    //   rows 8-9   BASS MID TREBLE CRACKLE
     //   rows 10-11 GAIN (8 wide, left to right)
     using fjaru::ui::texture::cells;
     if (bars.size() == 4)
@@ -109,6 +111,7 @@ void NamEditor::layoutSections()
             place (i, cells (col, 8, 2, 2));
             col += 2;
         }
+        place (NamProcessor::crackle, cells (6, 8, 2, 2)); // after the tone stack's three
         place (NamProcessor::gain, cells (0, 10, 8, 2)); // four tiles wide, left to right
         if (eqViews[size_t (s)] != nullptr) // (resized runs during construction too)
             eqViews[size_t (s)]->setBounds (cells (8, 4, 16, 8)); // down to the bottom

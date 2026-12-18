@@ -8,6 +8,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include "Crackle.h"
+
 namespace nam
 {
 class DSP;
@@ -24,6 +26,9 @@ class DSP;
     back to the loader to be freed there. Nothing on the audio thread allocates or waits.
 
     No model A: that path passes its input through (dry). No model B: B is not heard.
+
+    CRACKLE (Crackle.h): a model whose file has a crackle profile gets its random part back,
+    added to its output on each side (driven by that side's input), before NORM and BLEND.
 
     Alignment (user, 2026-12-18): with A and B both loaded, the loader plays a second of test noise
     through both and cross-correlates them: the later one's lag (up to 2 ms) is matched by delaying
@@ -56,6 +61,8 @@ public:
     // ---- audio thread ---------------------------------------------------------------------------
     /** How much of B each side hears (0 = A only, 1 = B only); glides (~20 ms). */
     void setBlend (float left, float right) noexcept { blendTarget = { left, right }; }
+    /** CRACKLE: the models' crackle (0 = none, 1 = as measured). */
+    void setCrackle (float amount) noexcept { crackleAmount = amount; }
     /** Runs the amps in place on the first 1 or 2 channels (n <= the prepared block size).
         norm: each model brought to normTargetDb by the loudness in its file (NORM); its gain
         changes with the model inside the swap's fade, and glides (~30 ms) when norm flips. */
@@ -74,6 +81,8 @@ public:
         float match = 0.0f;    // the correlation lined up (0..1)
     };
     Alignment alignment() const noexcept;
+    /** Does model (0 = A, 1 = B) playing now have a crackle profile (message thread: the strips). */
+    bool crackles (int model) const noexcept;
     static constexpr double kMaxAlignSeconds = 0.002;
     /** Below this a pair is too unlike to line up (two very different amps): left as they are. */
     static constexpr float kMinMatch = 0.2f;
@@ -100,6 +109,9 @@ private:
     bool fadingOut = false;
     std::array<float, kSlots> normNow { 1.0f, 1.0f, 1.0f, 1.0f }; // the NORM gain per slot, gliding
     std::array<float, 2> blendTarget {}, blendNow {};              // B's weight per side
+    float crackleAmount = 1.0f;
+    std::array<crackle::Voice, kSlots> crackleVoices;
+    juce::int64 crackleSeed = 1;
     std::vector<float> scratch[kSlots];
     // The alignment's delay lines, one per slot (a path's delay is its model's: State::delay).
     std::array<std::vector<float>, kSlots> rings;

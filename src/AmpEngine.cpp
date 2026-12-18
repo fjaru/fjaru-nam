@@ -19,6 +19,7 @@ struct AmpEngine::State
     std::array<int, 2> delay {}; // samples, per model (A, B): the earlier one waits for the later
     float flipB = 1.0f;
     AmpEngine::Alignment align;
+    std::array<std::unique_ptr<crackle::Profile>, 2> crackle; // per model (A, B): its profile, or none
 };
 
 namespace
@@ -169,6 +170,7 @@ public:
                             errs[size_t (model)] = "RUNS AT " + juce::String (juce::roundToInt (dsp->GetExpectedSampleRate() / 1000.0)) + " KHZ ONLY";
                         state->amps[slot] = std::move (dsp);
                     }
+                    state->crackle[size_t (model)] = crackle::fromModel (files[model], rate);
                 }
                 catch (const std::exception& e)
                 {
@@ -289,6 +291,12 @@ AmpEngine::Alignment AmpEngine::alignment() const noexcept
 }
 
 float AmpEngine::loudness (int slot) const noexcept { return current != nullptr ? current->loud[size_t (slot)] : NAN; }
+bool AmpEngine::crackles (int model) const noexcept
+{
+    const auto* s = shown.load();
+    return s != nullptr && s->crackle[size_t (model)] != nullptr;
+}
+
 bool AmpEngine::hasAmp (int slot) const noexcept { return current != nullptr && current->amps[size_t (slot)] != nullptr; }
 
 void AmpEngine::process (float* const* channels, int numChannels, int n, bool norm, float normTargetDb) noexcept
@@ -311,6 +319,13 @@ void AmpEngine::process (float* const* channels, int numChannels, int n, bool no
             normNow[size_t (k)] = normTarget (k);
         for (int c = 0; c < 2; ++c)
             blendNow[size_t (c)] = hasB (c) ? blendTarget[size_t (c)] : 0.0f;
+        for (auto& v : crackleVoices)
+            v.reset (crackleSeed++);
+    };
+    auto addCrackle = [&] (int model, int side, const float* in, float* out) {
+        if (crackleAmount > 0.0f && current != nullptr)
+            if (const auto* p = current->crackle[size_t (model)].get())
+                crackleVoices[size_t (model * 2 + side)].process (*p, in, out, n, rate, crackleAmount);
     };
 
     if (! fadingOut && incoming.load (std::memory_order_acquire) != nullptr)
@@ -348,6 +363,7 @@ void AmpEngine::process (float* const* channels, int numChannels, int n, bool no
                 float* in[] { io };
                 float* out[] { outA };
                 amp->process (in, out, n);
+                addCrackle (0, c, io, outA);
             }
             else
                 std::copy (io, io + n, outA); // no model A: dry
@@ -357,6 +373,7 @@ void AmpEngine::process (float* const* channels, int numChannels, int n, bool no
             float* in[] { io };
             float* out[] { outB };
             current->amps[2 + sc]->process (in, out, n);
+            addCrackle (1, c, io, outB);
             if (current->flipB < 0.0f)
                 for (int i = 0; i < n; ++i)
                     outB[i] = -outB[i];

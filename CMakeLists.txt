@@ -37,7 +37,8 @@ target_sources(FjaruNam PRIVATE
     src/Tone.cpp
     src/StageTabs.cpp
     src/SectionBar.cpp
-    src/GainGlitch.cpp)
+    src/Textures.cpp
+    src/Crackle.cpp)
 target_include_directories(FjaruNam PRIVATE src)
 
 # The shared interface kit (a sibling folder, ../fjaru-ui).
@@ -97,6 +98,8 @@ if(FJARU_BUILD_TOOLS)
     target_link_libraries(fjaru_nam_align PRIVATE nam_core)
     add_executable(fjaru_nam_hot tools/NamHot.cpp)
     target_link_libraries(fjaru_nam_hot PRIVATE nam_core)
+    add_executable(fjaru_nam_process tools/NamProcess.cpp)
+    target_link_libraries(fjaru_nam_process PRIVATE nam_core)
 endif()
 
 # Renders the editor to PNG and checks the gestures (no host, no window).

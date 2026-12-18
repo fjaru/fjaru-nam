@@ -70,7 +70,8 @@ const RackSurface::Info& RackSurface::info (const juce::File& f)
         const auto gear = model.containsIgnoreCase (make) ? model : (make + " " + model).trim();
         const auto arch = json["architecture"].toString();
         const auto kind = arch == "SlimmableContainer" ? juce::String ("A2") : arch.isEmpty() ? juce::String ("?") : "A1";
-        i.detail = gear.isEmpty() ? kind : kind + "  " + gear;
+        const auto crackles = meta["fjaru_crackle"].isObject() ? juce::String ("  CRACKLE") : juce::String(); // (Crackle.h)
+        i.detail = gear.isEmpty() ? kind + crackles : kind + crackles + "  " + gear;
         if (json.isVoid())
             i.detail = "NOT A NAM FILE";
     }

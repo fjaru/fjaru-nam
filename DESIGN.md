@@ -43,9 +43,12 @@ Effect (from `fjaru-template`). Mod matrix on (rule 14). Starting routes: veloci
 ## 6. Live readouts
 Phase 3.
 
-## 7. Colours
-Proposed: Hazard orange `ff6a1f` (main, left) · Cobalt `2f7bff` (second, right / modulation) · Rust `a8380a` · Volt.
-(Orange was archived fjaru-ruse's main.)
+## 7. Colours and texture
+**BLOOD on STATIC** (user, 2026-12-18, after comparing eight textures and six schemes): main deep red
+`b3263f` (amp A, values), second bone `e8e2d0` (amp B, the EQ's spectrum, modulation), deep = the red
+mixed 45 % into the canvas (`style::dim`), Volt. The texture is fjaru-nam's own STATIC (src/Textures.h:
+grain, dots of random size and brightness, density = the level; the file also holds SCAN, HALFTONE,
+GRILLE, HATCH from the comparison). Was hazard orange / cobalt / rust on CODEC.
 
 ## 8. Likes and taste
 The dice (user, 2026-12-17): ROLL also picks a random .nam from the left amp's folder (Rack, a Macros::Rollable "amp"); back undoes it. R and CAB are not rolled. A like keeps the amp with the sound (rollables are saved in likes).
@@ -58,6 +61,10 @@ Training models. Sample-rate conversion of the files themselves.
 - No QUALITY / oversampling: the models are fixed at 48 kHz; resampling replaces it.
 - No modulation matrix / MOD page (rule 14): one page (as fjaru-verb, fjaru-space).
 - No MIDI in (no matrix, no PLAY).
+- **BLOOD**: the main colour sits near Signal Red (which means clipping) and is a deep shade, not a
+  bright (user's choice, 2026-12-18: a darker identity). Clipping still shows as the brighter Signal Red
+  (GAIN's corruption runs from the blood red to it).
+- **Its own texture** (STATIC, not one of the kit's three).
 
 ## Phase 2: the engine (built 2026-12-18)
 
@@ -132,15 +139,30 @@ tanh knee to a ceiling of 1, faded in over the first 6 dB), then DRIVE and the a
 (tools/NamHot.cpp): past ~+40 dB a model does not distort more, it extrapolates and only gets
 louder (+100 dB raw: outputs up to ~8700); the clipper keeps the amps in their captured range.
 
-GAIN's corruption (user, 2026-12-18): by place along the wide slider, nothing at its left end (0 dB), eased, full at its right end (+100 dB), so the higher GAIN the more of it the fill shows; the fill breaks up (src/GainGlitch,
+GAIN's corruption (user, 2026-12-18): by place along the wide slider, nothing at its left end (0 dB), eased, full at its right end (+100 dB), so the higher GAIN the more of it the fill shows; the fill breaks up (the kit's fjaru::ui::Corruption since 2026-12-18, first built here,
 a layer over the slider that takes no mouse): a dark red wash, 4 px dot cells flickering (some
 hollow, some smeared), torn rows shifted sideways, scan lines; orange toward Signal Red left to
 right; denser and brighter with the level of the stage's clipper (NamProcessor::takeClipPeak,
 falling over ~150 ms), a slow smoulder when silent. Redrawn each editor frame while corrupted.
 
-## EQ analyser (user, 2026-12-18; built in the kit, opt-in, meant for the template EQ later)
+## CRACKLE (user, 2026-12-18)
 
-fjaru::ui::EqView::showSpectrum (true): the EQ's output (L+R) as a spectrum behind the curve, lit
+For "wild" modules (a plasma tube) a NAM model learns only the repeatable part; the random part
+(the arc striking and sputtering) averages away. nam-capture's `crackle` tool measures it from a
+capture's two validation passes (their difference) and writes a profile into the .nam's metadata
+("fjaru_crackle"; `train` does so itself when the random part is under 24 dB below the sound), so
+it travels with the file and its stored copy. src/Crackle: every 2 ms the arc is lit or out (a
+two-state chain); the input's level over the step sets how often it is lit (lit_curve), a lit run
+lasts lit_ms on average; lit, a fizz at lit_db +- jitter_db (the measured spectrum, a 65536-sample
+loop made at load, random phases); out but driven, a faint glow. Added to each model's output per
+side (driven by that side's input) before NORM and BLEND. "crackle" (0..300 %, 100 = as measured;
+default 0, user 2026-12-18: turned up by hand) per stage, a tile in TONE after TREBLE; a strip whose model has a profile says CRACKLE.
+Measured on the Plasma Drive (medium): real 13.0 dB under the sound, 37 bursts / s; generated
+13.3 dB, 41 bursts / s; the user listened to the previews: "sounds about right".
+
+## EQ analyser (user, 2026-12-18; in the kit's EQ)
+
+fjaru::ui::EqView (on by default in the kit since 2026-12-18; showSpectrum (false) leaves it out): the EQ's output (L+R) as a spectrum behind the curve, lit
 blocks in the scheme's second colour (cobalt here) from -90 dBFS at the bottom to 0 at the top,
 tilted +3 dB / octave around 1 kHz, rising fast, falling ~36 dB/s. Eq keeps a 4096-sample ring
 only while analysing (a hidden stage's view switches it off); the view does a 4096-point FFT

@@ -5,9 +5,11 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "PluginEditor.h"
+#include "Textures.h"
 #include "PluginProcessor.h"
 #include "RackSurface.h"
 #include "fjaru_ui/Editor.h"
+#include "fjaru_ui/Corruption.h"
 #include "fjaru_ui/EqView.h"
 #include "fjaru_ui/Placeholder.h"
 #include "fjaru_ui/Texture.h"
@@ -222,6 +224,70 @@ int main (int argc, char** argv)
     check (rs->getTooltip().startsWith ("B: ") && rs->getTooltip().contains ("BLEND"), "hover on B: its hint");
     snap (*ed, outDir, "loaded.png");
     rs->mouseExit (ev (1, {}));
+
+    // ---- the look lab (2026-12-18): every texture, then colour schemes, side by side ----------
+    {
+        namespace st = fjaru::ui::style;
+        namespace tx = fjaru::ui::texture;
+        const std::pair<const char*, double> knobs[] { { "drive", 0.7 }, { "width", 0.65 }, { "blend", 0.55 }, { "follow", 0.6 },
+                                                       { "gate", 0.3 }, { "bass", 0.62 }, { "mid", 0.4 }, { "treble", 0.8 },
+                                                       { "gain", 0.3 }, { "wet", 1.0 } };
+        std::vector<std::pair<juce::Slider*, double>> before;
+        for (auto& [id, v] : knobs)
+            if (auto* s = dynamic_cast<juce::Slider*> (ed->findChildWithID (id)))
+            {
+                before.emplace_back (s, s->getValue());
+                s->setValue (s->proportionOfLengthToValue (v));
+                s->getProperties().remove ("fjaruNow");
+            }
+        const auto scheme0 = st::scheme();
+        auto sheet = [&] (const char* file, const std::vector<std::pair<juce::String, std::function<void()>>>& variants) {
+            const float sc = 0.75f;
+            const int w = juce::roundToInt (float (ed->getWidth()) * sc), h = juce::roundToInt (float (ed->getHeight()) * sc);
+            const int cellH = h + 26, n = int (variants.size());
+            juce::Image img (juce::Image::RGB, 2 * w + 12, ((n + 1) / 2) * cellH + 4, true);
+            juce::Graphics g (img);
+            g.fillAll (juce::Colour (0xff0b0d0e));
+            for (int i = 0; i < n; ++i)
+            {
+                variants[size_t (i)].second();
+                const auto shot = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                const int x = (i % 2) * (w + 4) + 4, y = (i / 2) * cellH + 2;
+                g.setColour (juce::Colour (0xffc3ccc9));
+                g.setFont (juce::Font (juce::FontOptions (18.0f, juce::Font::bold)));
+                g.drawText (variants[size_t (i)].first, x + 2, y, w, 24, juce::Justification::centredLeft);
+                g.drawImage (shot, x, y + 24, w, h, 0, 0, shot.getWidth(), shot.getHeight());
+                const auto one = outDir.getChildFile ("lab-" + variants[size_t (i)].first.toLowerCase().replaceCharacters (" /", "--") + ".png");
+                one.deleteFile();
+                juce::FileOutputStream os1 (one);
+                juce::PNGImageFormat().writeImageToStream (shot, os1);
+            }
+            const auto f = outDir.getChildFile (file);
+            f.deleteFile();
+            juce::FileOutputStream os (f);
+            juce::PNGImageFormat().writeImageToStream (img, os);
+            std::printf ("%s\n", f.getFullPathName().toRawUTF8());
+        };
+        std::vector<std::pair<juce::String, std::function<void()>>> textures;
+        for (auto t : namtex::all())
+            textures.emplace_back (t.name, [t] { tx::setCurrent (*t.texture); });
+        sheet ("lab-textures.png", textures);
+        tx::setCurrent (tx::codec());
+        auto scheme = [&] (juce::String name, juce::uint32 a, juce::uint32 b, juce::uint32 c) {
+            return std::pair<juce::String, std::function<void()>> (name, [a, b, c] {
+                st::setScheme ({ juce::Colour (a), juce::Colour (b), juce::Colour (c), st::volt });
+            });
+        };
+        sheet ("lab-schemes.png", { scheme ("ORANGE (NOW)", 0xffff6a1f, 0xff2f7bff, 0xffa8380a),
+                                    scheme ("EMBER", 0xffff6a1f, 0xffe8e2d0, 0xffb3263f),
+                                    scheme ("MONO", 0xfff8f8f8, 0xffff6a1f, 0xff72807d),
+                                    scheme ("ORANGE VIOLET", 0xffff6a1f, 0xff6542ff, 0xffa8380a),
+                                    scheme ("BLOOD", 0xffb3263f, 0xffe8e2d0, 0xff5a1020),
+                                    scheme ("ICE STEEL", 0xff7fc8ff, 0xffff6a1f, 0xff2a6e9e) });
+        st::setScheme (scheme0);
+        for (auto& [s, v] : before)
+            s->setValue (v);
+    }
 
     // ---- the dice --------------------------------------------------------------------------
     {
@@ -684,6 +750,57 @@ int main (int argc, char** argv)
             settle();
         }
 
+        // ---- CRACKLE (2026-12-18): a model's random part, from the profile in its file ----
+        {
+            const auto lin = outDir.getChildFile ("real").getChildFile ("linear");
+            const auto plain = lin.getChildFile ("now.nam"), crackly = lin.getChildFile ("crackly.nam");
+            // The plain pass-through model with a profile: never lit under -40 dBFS in, lit 90 % of
+            // the time over -30, at -20 dBFS, flat spectrum.
+            auto json = juce::JSON::parse (plain);
+            auto* meta = new juce::DynamicObject();
+            meta->setProperty ("fjaru_crackle", juce::JSON::parse (
+                "{\"step_ms\":2,\"lit_db\":-20,\"glow_db\":-120,\"jitter_db\":0,\"lit_ms\":10,"
+                "\"lit_curve\":[[-90,0],[-40,0],[-30,0.9],[0,0.9]],\"bands_hz\":[20,1000,20000],\"bands_db\":[0,0,0]}"));
+            json.getDynamicObject()->setProperty ("metadata", juce::var (meta));
+            crackly.replaceWithText (juce::JSON::toString (json));
+            apvts.getParameter (NamProcessor::kNormId)->setValueNotifyingHost (0.0f);
+            rack.clear (Rack::ampR);
+            auto playing = [&] (const juce::File& f) {
+                rack.load (Rack::ampL, f);
+                np.syncEngine();
+                settle();
+            };
+            auto at = [&] (float level) { blockIndex = 0; run (20, level, level, true); return juce::AudioBuffer<float> (buf); };
+            playing (plain);
+            check (! amps.crackles (0), "CRACKLE: a model without a profile has none");
+            const auto loudPlain = at (0.2f), quietPlain = at (0.003f);
+            playing (crackly);
+            check (amps.crackles (0) && amps.hasAmp (0), "CRACKLE: a profile in the .nam loads with the model (and the model still loads)");
+            setUnits ("crackle", 100.0f);
+            const auto loud = at (0.2f), quiet = at (0.003f);
+            auto rmsDiff = [] (const juce::AudioBuffer<float>& x, const juce::AudioBuffer<float>& y) {
+                double s = 0.0;
+                for (int i = 0; i < x.getNumSamples(); ++i)
+                    s += juce::square (double (x.getSample (0, i) - y.getSample (0, i)));
+                return float (std::sqrt (s / x.getNumSamples()));
+            };
+            const float added = rmsDiff (loud, loudPlain);
+            std::printf ("INFO  crackle: loud input adds %.1f dBFS, quiet %.1f\n", juce::Decibels::gainToDecibels (added), juce::Decibels::gainToDecibels (rmsDiff (quiet, quietPlain)));
+            check (added > 0.02f && added < 0.12f, "CRACKLE: played hard, the arc's fizz comes in at about its level (-20 dBFS, lit most of the time)");
+            check (rmsDiff (quiet, quietPlain) < 1.0e-6f, "CRACKLE: played softly (under the strike level), nothing");
+            setUnits ("crackle", 0.0f);
+            check (rmsDiff (at (0.2f), loudPlain) < 1.0e-6f, "CRACKLE 0: the model alone");
+            setUnits ("crackle", 100.0f);
+            rack.clear (Rack::ampL);
+            np.syncEngine();
+            settle();
+            apvts.getParameter (NamProcessor::kNormId)->setValueNotifyingHost (1.0f);
+            rack.load (Rack::ampL, a2);
+            rack.load (Rack::ampR, a1);
+            np.syncEngine();
+            settle();
+        }
+
         // An old session (before A / B): its own R model loads as B with SPLIT all the way right.
         {
             apvts.state.getChildWithName ("RACK").removeProperty ("ab", nullptr);
@@ -728,7 +845,8 @@ int main (int argc, char** argv)
         const float up = levels (0.5f, 0.5f)[0];
         setUnits ("follow", -12.0f);
         const float down = levels (0.5f, 0.5f)[0];
-        const float quietUp = (setUnits ("follow", 12.0f), levels (0.002f, 0.002f)[0]);
+        // (let the loud sound's envelope fall first: SPEED's release, ~100 ms at its default)
+        const float quietUp = (setUnits ("follow", 12.0f), levels (0.002f, 0.002f), levels (0.002f, 0.002f), levels (0.002f, 0.002f)[0]);
         setUnits ("follow", 0.0f);
         const float quietFlat = levels (0.002f, 0.002f)[0];
         check (juce::Decibels::gainToDecibels (up / flat) > 8.0f && juce::Decibels::gainToDecibels (down / flat) < -8.0f
@@ -759,7 +877,7 @@ int main (int argc, char** argv)
         // The EQ's analyser: what comes out of the stage EQ as a spectrum.
         {
             auto* sv = dynamic_cast<fjaru::ui::EqView*> (ed->findChildWithID ("eq")); // stage 1's
-            check (sv != nullptr && np.getEq (0).isAnalysing(), "spectrum: on in fjaru-nam (the kit's analyser, opt-in)");
+            check (sv != nullptr && np.getEq (0).isAnalysing(), "spectrum: on (the kit's EQ has it by default)");
             for (int k = 0; k < 30; ++k)
             {
                 run (1, 0.25f, 0.25f, true); // 220 Hz at -12 dBFS
@@ -858,7 +976,7 @@ int main (int argc, char** argv)
             };
             setGain (25.0f);
             gl.frame (fr);
-            check (std::abs (gl.corruption() - 0.25f) < 0.01f && gl.getBounds() == gs->getBounds(), "GAIN 25 dB: a quarter of the way (it starts at 0 dB), the layer on the slider");
+            check (std::abs (gl.strength() - std::pow (0.25f, 1.15f)) < 0.01f && gl.getBounds() == gs->getBounds(), "GAIN 25 dB: a quarter of the way (it starts at 0 dB), the layer on the slider");
             setGain (50.0f);
             levels (0.0f, 0.0f);
             for (int k = 0; k < 60; ++k) // a second of silence: what was hit before fades
@@ -866,7 +984,7 @@ int main (int argc, char** argv)
             const float quietHit = gl.level();
             levels (0.3f, 0.3f);
             gl.frame (fr);
-            check (std::abs (gl.corruption() - 0.5f) < 0.01f && quietHit < 0.01f && gl.level() > 0.9f,
+            check (std::abs (gl.strength() - std::pow (0.5f, 1.15f)) < 0.01f && quietHit < 0.01f && gl.level() > 0.9f,
                    "GAIN 50 dB: half way; silent: calm, playing: the clipper's level drives it");
             juce::Image shot (juce::Image::ARGB, gs->getWidth() * 2, gs->getHeight() * 2 * 4, true);
             {
@@ -892,7 +1010,41 @@ int main (int argc, char** argv)
             }
             setGain (0.0f);
             gl.frame (fr);
-            check (gl.corruption() == 0.0f, "GAIN back to 0: clean");
+            check (gl.strength() == 0.0f, "GAIN back to 0: clean");
+
+            // The kit's Corruption on a standard knob tile (fills from the bottom): another use.
+            {
+                auto* ds = dynamic_cast<juce::Slider*> (ed->findChildWithID ("drive"));
+                fjaru::ui::Corruption::Options half;
+                half.from01 = 0.5f;
+                fjaru::ui::Corruption knob ({}, half);
+                ed->addAndMakeVisible (knob);
+                knob.follow (ds);
+                ds->setValue (ds->getMaximum());
+                ds->getProperties().remove ("fjaruNow");
+                knob.frame (fr);
+                const bool full = knob.strength() == 1.0f && knob.getBounds() == ds->getBounds();
+                ds->setValue (ds->proportionOfLengthToValue (0.4));
+                knob.frame (fr);
+                check (full && knob.strength() == 0.0f, "Corruption on a knob: full at the top, none below its start (from01 0.5)");
+                ds->setValue (ds->getMaximum());
+                knob.frame (fr);
+                juce::Image ks (juce::Image::ARGB, ds->getWidth() * 3, ds->getHeight() * 3, true);
+                {
+                    juce::Graphics g (ks);
+                    g.addTransform (juce::AffineTransform::scale (3.0f));
+                    ds->paintEntireComponent (g, true);
+                    knob.paintEntireComponent (g, true);
+                }
+                if (auto os = outDir.getChildFile ("knob-corruption.png").createOutputStream())
+                {
+                    os->setPosition (0);
+                    os->truncate();
+                    juce::PNGImageFormat().writeImageToStream (ks, *os);
+                }
+                ed->removeChildComponent (&knob);
+                ds->setValue (ds->getDoubleClickReturnValue());
+            }
         }
 
         // GATE: -40 dB closes on a -60 dB signal, opens on a -20 dB one (no amp: dry).

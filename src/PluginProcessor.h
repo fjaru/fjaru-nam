@@ -26,7 +26,7 @@ public:
     /** The sound parameters (the tiles), kPerStage a stage, stage after stage; stage 1's IDs are
         the ones from before the stages. IDs are saved in sessions: never rename, only add. */
     static const std::vector<fjaru::ui::params::Sound>& sounds();
-    enum Index { drive, width, bias, blend, split, follow, speed, gate, wet, size, bass, mid, treble, gain, ms, kPerStage }; // within a stage
+    enum Index { drive, width, bias, blend, split, follow, speed, gate, wet, size, bass, mid, treble, gain, ms, crackle, kPerStage }; // within a stage
     static juce::String prefix (int stage) { return stage == 0 ? juce::String() : "s" + juce::String (stage + 1); }
     static juce::String id (int stage, Index i);
     static juce::String onId (int stage) { return "stage" + juce::String (stage + 1) + "On"; }

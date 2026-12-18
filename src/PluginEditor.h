@@ -1,7 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
-#include "GainGlitch.h"
+#include "fjaru_ui/Corruption.h"
 #include "SectionBar.h"
 #include "StageTabs.h"
 
@@ -19,7 +19,7 @@ public:
     void resized() override;
 
     StageTabs& getTabs() noexcept { return tabs; }
-    GainGlitch& getGlitch() noexcept { return glitch; }
+    fjaru::ui::Corruption& getGlitch() noexcept { return glitch; }
     fjaru::ui::EqView& getEqView (int stage) noexcept { return *eqViews[size_t (stage)]; }
     void showStage (int stage);
 
@@ -28,7 +28,7 @@ private:
     StageTabs tabs;
     std::array<std::unique_ptr<fjaru::ui::EqView>, NamProcessor::kStages> eqViews;
     std::vector<std::unique_ptr<SectionBar>> bars; // AMPS, DRIVE, TONE, IN EQ
-    GainGlitch glitch { proc };                   // over the shown stage's GAIN
+    fjaru::ui::Corruption glitch { [this] { return proc.takeClipPeak (tabs.shown()); } }; // over the shown stage's GAIN, driven by its clipper
     void frameTick (const fjaru::ui::Frame&) override;
     float units (NamProcessor::Index) const;       // the shown stage's value
     void layoutSections();

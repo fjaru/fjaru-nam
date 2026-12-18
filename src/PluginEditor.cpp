@@ -26,7 +26,9 @@ NamEditor::NamEditor (NamProcessor& p)
         addSuperKnob (NamProcessor::id (s, NamProcessor::blend), NamProcessor::id (s, NamProcessor::split)); // Y: A / B, X: one per side
         addSuperKnob (NamProcessor::id (s, NamProcessor::follow), NamProcessor::id (s, NamProcessor::speed)); // Y: amount, X: speed
         addSteppedSlider (NamProcessor::id (s, NamProcessor::ms));
+        addWideSlider (NamProcessor::id (s, NamProcessor::gain)); // TONE's wide GAIN (layoutSections: 8 x 2)
         eqViews[size_t (s)] = std::make_unique<fjaru::ui::EqView> (p.getEq (s));
+        eqViews[size_t (s)]->showSpectrum (true); // the analyser (the kit's, opt-in)
         addChildComponent (*eqViews[size_t (s)]);
     }
     addColumnSwitch (NamProcessor::kNormId, "Norm",
@@ -34,6 +36,12 @@ NamEditor::NamEditor (NamProcessor& p)
                      "amps does not jump in volume. Off: each model as loud as it came out of training.");
     hideLevelGraphs();
     hideProbe();
+    // The section title bars.
+    for (auto* name : { "AMPS", "DRIVE", "TONE", "IN EQ" })
+        bars.push_back (std::make_unique<SectionBar> (name));
+    for (auto& b : bars)
+        addAndMakeVisible (*b);
+    addAndMakeVisible (glitch); // over the tiles (added before it)
     addAndMakeVisible (tabs);
     tabs.onShow = [this] (int stage) { showStage (stage); };
 
@@ -51,20 +59,66 @@ void NamEditor::showStage (int stage)
         rackView->setRack (proc.getRack (stage));
     for (int s = 0; s < NamProcessor::kStages; ++s)
         eqViews[size_t (s)]->setVisible (s == stage);
+    glitch.follow (stage, dynamic_cast<juce::Slider*> (findChildWithID (NamProcessor::id (stage, NamProcessor::gain))));
+}
+
+void NamEditor::frameTick (const fjaru::ui::Frame& f) { glitch.frame (f); }
+
+float NamEditor::units (NamProcessor::Index i) const
+{
+    const auto id = NamProcessor::id (tabs.shown(), i);
+    return NamProcessor::sounds()[size_t (i)].unit.toUnits (proc.getState().getParameter (id)->getValue());
+}
+
+void NamEditor::layoutSections()
+{
+    // The grid (28 x 12 blocks; the column from 24 on):
+    //   row 0      AMPS (0..7)                DRIVE (8..23)
+    //   rows 1-6   the rack (A, B, CAB)       rows 1-2: DRIVE WIDTH BLEND FOLLOW GATE WET, SIZE / STEREO
+    //   row 3                                 IN EQ (8..23)
+    //   row 7      TONE (0..7)                rows 4-11: the stage's EQ
+    //   rows 8-9   BASS MID TREBLE
+    //   rows 10-11 GAIN (8 wide, left to right)
+    using fjaru::ui::texture::cells;
+    if (bars.size() == 4)
+    {
+        bars[0]->setBounds (cells (0, 0, 8, 1));
+        bars[1]->setBounds (cells (8, 0, 16, 1));
+        bars[2]->setBounds (cells (0, 7, 8, 1));
+        bars[3]->setBounds (cells (8, 3, 16, 1));
+    }
+    if (auto* rack = getSurface (0))
+        rack->setBounds (cells (0, 1, RackSurface::kBlocks, Rack::numSlots * RackSurface::kStripBlocks));
+    for (int s = 0; s < NamProcessor::kStages; ++s)
+    {
+        auto place = [&] (NamProcessor::Index i, juce::Rectangle<int> r) {
+            if (auto* c = findChildWithID (NamProcessor::id (s, i)))
+                c->setBounds (r);
+        };
+        int col = 8;
+        for (auto i : { NamProcessor::drive, NamProcessor::width, NamProcessor::blend, NamProcessor::follow, NamProcessor::gate, NamProcessor::wet })
+        {
+            place (i, cells (col, 1, 2, 2));
+            col += 2;
+        }
+        place (NamProcessor::size, cells (20, 1, 4, 1));
+        place (NamProcessor::ms, cells (20, 2, 4, 1));
+        col = 0;
+        for (auto i : { NamProcessor::bass, NamProcessor::mid, NamProcessor::treble })
+        {
+            place (i, cells (col, 8, 2, 2));
+            col += 2;
+        }
+        place (NamProcessor::gain, cells (0, 10, 8, 2)); // four tiles wide, left to right
+        if (eqViews[size_t (s)] != nullptr) // (resized runs during construction too)
+            eqViews[size_t (s)]->setBounds (cells (8, 4, 16, 8)); // down to the bottom
+    }
 }
 
 void NamEditor::resized()
 {
     Editor::resized();
-    // The kit keeps a square for the page surface (8 x 8 blocks, the tiles flow around it); the
-    // rack is only its three strips high, the rest of the square stays the calm grid.
-    if (auto* rack = getSurface (0))
-        rack->setBounds (rack->getBounds().withHeight (Rack::numSlots * RackSurface::kStripBlocks * fjaru::ui::texture::step
-                                                       - fjaru::ui::texture::gutter));
-    // Each stage's input EQ: under the two rows of tiles, right of the rack (only the shown stage's is visible).
-    for (auto& v : eqViews)
-        if (v != nullptr) // resized runs during construction too
-            v->setBounds (fjaru::ui::texture::cells (RackSurface::kBlocks, 4, fjaru::ui::EqView::kCols, fjaru::ui::EqView::kRows));
+    layoutSections(); // over the kit's flow: the tiles into their sections
     // The stage tabs: in the header, between the title and CLEAR LOCKS.
     tabs.setBounds (176, 4, 4 * 76 + 3 * 4, 26);
 }

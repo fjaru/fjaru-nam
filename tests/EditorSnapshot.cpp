@@ -49,6 +49,17 @@ void fakeIr (const juce::File& f, int channels, int samples)
     b.setSample (0, 0, 1.0f);
     w->writeFromAudioSampleBuffer (b, 0, samples);
 }
+/** A NAM "Linear" model (a plain filter): an impulse at tap pos (sign +-1) in n taps: a pure delay,
+    maybe upside down. Exact cases for the alignment. */
+void linearNam (const juce::File& f, int n, int pos, float sign)
+{
+    juce::StringArray w;
+    for (int i = 0; i < n; ++i)
+        w.add (i == pos ? juce::String (sign) : "0");
+    f.replaceWithText ("{\"version\":\"0.5.4\",\"architecture\":\"Linear\",\"config\":{\"receptive_field\":" + juce::String (n)
+                       + ",\"bias\":false},\"weights\":[" + w.joinIntoString (",") + "],\"sample_rate\":48000}");
+}
+
 juce::File amps2Fake (const juce::File& outDir)
 {
     const auto f = outDir.getChildFile ("real").getChildFile ("broken.nam");
@@ -118,8 +129,24 @@ int main (int argc, char** argv)
 
     auto* rs = dynamic_cast<RackSurface*> (ed->findChildWithID ("slot0"));
     check (rs != nullptr && rs->isVisible() && rs->getWidth() == 8 * fjaru::ui::texture::step - fjaru::ui::texture::gutter
-               && rs->getHeight() == 6 * fjaru::ui::texture::step - fjaru::ui::texture::gutter && rs->getPosition() == fjaru::ui::texture::cells (0, 0).getPosition(),
-           "the rack: three strips, 8 x 6 blocks at the top left");
+               && rs->getHeight() == 6 * fjaru::ui::texture::step - fjaru::ui::texture::gutter && rs->getPosition() == fjaru::ui::texture::cells (0, 1).getPosition(),
+           "the rack: three strips, 8 x 6 blocks at the top left, under its AMPS title");
+    {
+        // The sections (2026-12-18): four title bars, the tiles in theirs.
+        using fjaru::ui::texture::cells;
+        auto* amps = ed->findChildWithID ("section AMPS");
+        auto* drv = ed->findChildWithID ("section DRIVE");
+        auto* tone = ed->findChildWithID ("section TONE");
+        auto* eqb = ed->findChildWithID ("section IN EQ");
+        check (amps != nullptr && drv != nullptr && tone != nullptr && eqb != nullptr && amps->getBounds() == cells (0, 0, 8, 1)
+                   && drv->getBounds() == cells (8, 0, 16, 1) && tone->getBounds() == cells (0, 7, 8, 1) && eqb->getBounds() == cells (8, 3, 16, 1),
+               "sections: AMPS, DRIVE, TONE and IN EQ title bars in their places");
+        check (ed->findChildWithID ("drive")->getBounds() == cells (8, 1, 2, 2) && ed->findChildWithID ("wet")->getBounds() == cells (18, 1, 2, 2)
+                   && ed->findChildWithID ("bass")->getBounds() == cells (0, 8, 2, 2) && ed->findChildWithID ("treble")->getBounds() == cells (4, 8, 2, 2)
+                   && ed->findChildWithID ("size")->getBounds() == cells (20, 1, 4, 1) && ed->findChildWithID ("ms")->getBounds() == cells (20, 2, 4, 1),
+               "sections: DRIVE's tiles under DRIVE, BASS MID TREBLE under TONE");
+        check (ed->findChildWithID ("gain")->getBounds() == cells (0, 10, 8, 2), "sections: GAIN under TONE, four tiles wide");
+    }
     {
         bool fillers = false;
         for (auto* c : ed->getChildren())
@@ -250,7 +277,7 @@ int main (int argc, char** argv)
     // ---- the input EQ ----------------------------------------------------------------------
     auto& eq = np.getInputEq();
     auto* ev2 = dynamic_cast<fjaru::ui::EqView*> (ed->findChildWithID ("eq"));
-    check (ev2 != nullptr && ev2->getBounds() == fjaru::ui::texture::cells (8, 4, 14, 6), "the input EQ: 7 x 3 tiles under the two rows of tiles, right of the rack");
+    check (ev2 != nullptr && ev2->getBounds() == fjaru::ui::texture::cells (8, 4, 16, 8), "the input EQ: under its IN EQ title, right of the rack, down to the bottom");
     if (ev2 == nullptr)
         return failures + 1;
     // The dice rolled the tiles above: back to neutral, so the audio checks hear the EQ alone.
@@ -589,6 +616,74 @@ int main (int argc, char** argv)
         setUnits ("blend", 0.0f);
         apvts.getParameter (NamProcessor::kNormId)->setValueNotifyingHost (1.0f);
 
+        // ---- the alignment: A and B lined up in time and polarity ----
+        {
+            const auto lin = outDir.getChildFile ("real").getChildFile ("linear");
+            lin.createDirectory();
+            linearNam (lin.getChildFile ("now.nam"), 32, 0, 1.0f);
+            linearNam (lin.getChildFile ("later.nam"), 32, 10, 1.0f);
+            linearNam (lin.getChildFile ("flipped.nam"), 32, 0, -1.0f);
+            apvts.getParameter (NamProcessor::kNormId)->setValueNotifyingHost (0.0f);
+            setUnits ("blend", 50.0f);
+            // A 2.4 kHz tone: its period is 20 samples, so 10 samples apart (or upside down) a 50 %
+            // blend would cancel it; lined up it comes out whole.
+            auto toneLevel = [&] {
+                float peak = 0.0f;
+                for (int blk = 0; blk < 30; ++blk)
+                {
+                    for (int c = 0; c < 2; ++c)
+                        for (int i = 0; i < 512; ++i)
+                            buf.setSample (c, i, 0.2f * std::sin (juce::MathConstants<float>::twoPi * 2400.0f * float (blk * 512 + i) / 48000.0f));
+                    proc->processBlock (buf, midi);
+                    if (blk >= 20)
+                        peak = std::max (peak, buf.getMagnitude (0, 0, 512));
+                }
+                return peak / 0.2f;
+            };
+            rack.load (Rack::ampL, lin.getChildFile ("now.nam"));
+            rack.load (Rack::ampR, lin.getChildFile ("later.nam"));
+            np.syncEngine();
+            settle();
+            const auto al = amps.alignment();
+            check (al.measured && std::abs (al.lag) == 10 && ! al.flipped && al.match > 0.99f, "alignment: B 10 samples apart from A is measured (10 samples)");
+            check (std::abs (toneLevel() - 1.0f) < 0.02f, "alignment: lined up, a 50 % blend of the two keeps a tone they would cancel");
+            rack.load (Rack::ampR, lin.getChildFile ("flipped.nam"));
+            np.syncEngine();
+            settle();
+            const auto fl = amps.alignment();
+            check (fl.measured && fl.lag == 0 && fl.flipped, "alignment: B upside down against A is found");
+            check (std::abs (toneLevel() - 1.0f) < 0.02f, "alignment: B flipped back, a 50 % blend is whole (no cancelling)");
+            rack.load (Rack::ampL, a2);
+            rack.load (Rack::ampR, a2);
+            np.syncEngine();
+            settle();
+            const auto same = amps.alignment();
+            check (same.measured && same.lag == 0 && ! same.flipped && same.match > 0.99f, "alignment: the same model twice: nothing to move");
+            rack.clear (Rack::ampR);
+            np.syncEngine();
+            settle();
+            check (! amps.alignment().measured, "alignment: no B, nothing measured, nothing moved");
+            // The user's own models (when they are there): what the alignment does with them.
+            const juce::File library ("/mnt/e/NAM");
+            const auto mine = library.findChildFiles (juce::File::findFiles, false, "*.nam");
+            for (int k = 1; k < std::min (8, mine.size()); ++k)
+            {
+                rack.load (Rack::ampL, mine[0]);
+                rack.load (Rack::ampR, mine[k]);
+                np.syncEngine();
+                settle();
+                const auto x = amps.alignment();
+                std::printf ("INFO  align %s + %s: lag %+d, %s, match %.2f%s\n", mine[0].getFileNameWithoutExtension().toRawUTF8(),
+                             mine[k].getFileNameWithoutExtension().toRawUTF8(), x.lag, x.flipped ? "flipped" : "upright", x.match, x.measured ? "" : " (left alone)");
+            }
+            setUnits ("blend", 0.0f);
+            apvts.getParameter (NamProcessor::kNormId)->setValueNotifyingHost (1.0f);
+            rack.load (Rack::ampL, a2);
+            rack.load (Rack::ampR, a1);
+            np.syncEngine();
+            settle();
+        }
+
         // An old session (before A / B): its own R model loads as B with SPLIT all the way right.
         {
             apvts.state.getChildWithName ("RACK").removeProperty ("ab", nullptr);
@@ -659,6 +754,145 @@ int main (int argc, char** argv)
             check (std::abs (peak / 0.1f - 0.5f * (1.0f + 3.981f)) < 0.05f, "WET 50 %: half the stage, half its input");
             setUnits ("wet", 100.0f);
             np.getEq (0).setBands ({});
+        }
+
+        // The EQ's analyser: what comes out of the stage EQ as a spectrum.
+        {
+            auto* sv = dynamic_cast<fjaru::ui::EqView*> (ed->findChildWithID ("eq")); // stage 1's
+            check (sv != nullptr && np.getEq (0).isAnalysing(), "spectrum: on in fjaru-nam (the kit's analyser, opt-in)");
+            for (int k = 0; k < 30; ++k)
+            {
+                run (1, 0.25f, 0.25f, true); // 220 Hz at -12 dBFS
+                sv->updateSpectrum();
+            }
+            const float at220 = sv->spectrumDbAt (220.0f), expect = -12.0f + 3.0f * std::log2 (0.22f);
+            check (std::abs (at220 - expect) < 3.0f && sv->spectrumDbAt (3000.0f) < at220 - 40.0f,
+                   "spectrum: a -12 dBFS sine at 220 Hz peaks there (with the +3 dB/oct tilt), quiet at 3 kHz");
+            std::printf ("INFO  spectrum at 220 Hz: %.1f dB (expected %.1f), at 3 kHz %.1f\n", at220, expect, sv->spectrumDbAt (3000.0f));
+            for (int k = 0; k < 90; ++k)
+            {
+                run (1, 0.0f, 0.0f, true);
+                sv->updateSpectrum();
+            }
+            check (sv->spectrumDbAt (220.0f) <= fjaru::ui::EqView::kSpecFloorDb + 0.5f, "spectrum: falls away in silence");
+            // A picture: noise and a chord through the EQ, a boost and a cut on it.
+            {
+                auto bs = np.getEq (0).bands();
+                for (auto& bd : bs)
+                    bd.on = false;
+                bs[0] = { true, fjaru::ui::Eq::Type::bell, 180.0f, 9.0f, 0.8f };
+                bs[1] = { true, fjaru::ui::Eq::Type::bell, 4000.0f, -8.0f, 1.0f };
+                np.getEq (0).setBands (bs);
+            }
+            juce::Random rnd (7);
+            for (int k = 0; k < 40; ++k)
+            {
+                for (int i = 0; i < 512; ++i)
+                {
+                    const float t = float (k * 512 + i) / 48000.0f;
+                    float v = 0.0f;
+                    for (float f : { 110.0f, 165.0f, 220.0f, 880.0f })
+                        v += 0.12f * std::sin (juce::MathConstants<float>::twoPi * f * t);
+                    v += 0.04f * (rnd.nextFloat() * 2.0f - 1.0f);
+                    buf.setSample (0, i, v);
+                    buf.setSample (1, i, v);
+                }
+                proc->processBlock (buf, midi);
+                sv->updateSpectrum();
+            }
+            juce::Image shot (juce::Image::ARGB, sv->getWidth() * 2, sv->getHeight() * 2, true);
+            {
+                juce::Graphics g (shot);
+                g.addTransform (juce::AffineTransform::scale (2.0f));
+                sv->paintEntireComponent (g, true);
+            }
+            juce::PNGImageFormat png;
+            if (auto os = outDir.getChildFile ("spectrum.png").createOutputStream())
+            {
+                os->setPosition (0);
+                os->truncate();
+                png.writeImageToStream (shot, *os);
+            }
+            {
+                auto bs = np.getEq (0).bands();
+                for (auto& bd : bs)
+                    bd.on = false;
+                np.getEq (0).setBands (bs);
+                np.getEq (0).hpOn().setValueNotifyingHost (0.0f);
+                np.getEq (0).lpOn().setValueNotifyingHost (0.0f);
+                for (int k = 0; k < 20; ++k)
+                    run (1, 0.0f, 0.0f, true);
+            }
+        }
+
+        // GAIN: up to +100 dB into a soft clipper (no model here: the clipper's own output).
+        {
+            setUnits ("gain", 100.0f);
+            levels (0.001f, 0.001f);
+            bool finiteOut = finite();
+            const float peak = buf.getMagnitude (0, 0, 512);
+            check (finiteOut && peak <= 1.0f && peak > 0.9f, "GAIN +100 dB: a -60 dB sound is slammed to the clipper's ceiling (1.0), no further");
+            rack.load (Rack::ampL, a2);
+            np.syncEngine();
+            settle();
+            levels (0.3f, 0.3f);
+            check (finite() && buf.getMagnitude (0, 0, 512) < 8.0f, "GAIN +100 dB into a model: it stays inside what the model knows (no blast)");
+            rack.clear (Rack::ampL);
+            np.syncEngine();
+            settle();
+            setUnits ("gain", 0.0f);
+            levels (0.45f, 0.45f);
+            check (std::abs (buf.getMagnitude (0, 0, 512) - 0.45f) < 5.0e-3f, "GAIN 0 dB: nothing (a 0.45 peak stays 0.45, no clipping)");
+        }
+
+        // GAIN's corruption: past +40 dB the slider's fill breaks up, more with the clipper hit.
+        {
+            auto* ned = dynamic_cast<NamEditor*> (ed);
+            auto& gl = ned->getGlitch();
+            auto* gs = dynamic_cast<juce::Slider*> (ed->findChildWithID ("gain"));
+            fjaru::ui::Frame fr;
+            fr.dt = 1.0f / 60.0f;
+            auto setGain = [&] (float dbv) {
+                setUnits ("gain", dbv);
+                gs->getProperties().remove ("fjaruNow"); // (no live value in the test: the value set)
+            };
+            setGain (25.0f);
+            gl.frame (fr);
+            check (std::abs (gl.corruption() - 0.25f) < 0.01f && gl.getBounds() == gs->getBounds(), "GAIN 25 dB: a quarter of the way (it starts at 0 dB), the layer on the slider");
+            setGain (50.0f);
+            levels (0.0f, 0.0f);
+            for (int k = 0; k < 60; ++k) // a second of silence: what was hit before fades
+                gl.frame (fr);
+            const float quietHit = gl.level();
+            levels (0.3f, 0.3f);
+            gl.frame (fr);
+            check (std::abs (gl.corruption() - 0.5f) < 0.01f && quietHit < 0.01f && gl.level() > 0.9f,
+                   "GAIN 50 dB: half way; silent: calm, playing: the clipper's level drives it");
+            juce::Image shot (juce::Image::ARGB, gs->getWidth() * 2, gs->getHeight() * 2 * 4, true);
+            {
+                juce::Graphics g (shot);
+                int k = 0;
+                for (float dbv : { 25.0f, 50.0f, 75.0f, 100.0f })
+                {
+                    setGain (dbv);
+                    levels (0.3f, 0.3f);
+                    gl.frame (fr);
+                    juce::Graphics::ScopedSaveState keep (g);
+                    g.addTransform (juce::AffineTransform::scale (2.0f).translated (0.0f, float (k++ * gs->getHeight() * 2)));
+                    gs->paintEntireComponent (g, true);
+                    gl.paintEntireComponent (g, true);
+                }
+            }
+            juce::PNGImageFormat png;
+            if (auto os = outDir.getChildFile ("gain-glitch.png").createOutputStream())
+            {
+                os->setPosition (0);
+                os->truncate();
+                png.writeImageToStream (shot, *os);
+            }
+            setGain (0.0f);
+            gl.frame (fr);
+            check (gl.corruption() == 0.0f, "GAIN back to 0: clean");
         }
 
         // GATE: -40 dB closes on a -60 dB signal, opens on a -20 dB one (no amp: dry).

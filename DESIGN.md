@@ -111,3 +111,38 @@ other strips' folders, or any folder models were ever loaded from (AppData/fjaru
 folders.txt), which becomes the new path; the stored copy, written to AppData/fjaru/fjaru-nam/
 stored/<hash>/ and marked STORED on the strip; else FILE MISSING. Sessions from before get their
 copies stored when they load. Files over 32 MB are not stored.
+
+## A / B alignment (user, 2026-12-18)
+
+With A and B loaded, the loader plays 1 s of noise bursts (0.1 peak) through A-L and B-L,
+removes DC and cross-correlates them over +-2 ms; at the best match B's lag is matched by
+delaying the earlier model (a small delay line per slot) and B is flipped when the match is
+negative. Below a match of 0.2 (two very unlike sounds) nothing is moved. Measured per load
+(~0.1 s more loading), applied always while B is loaded. tools/NamAlign.cpp measures files.
+Measured on the user's models: lags up to 14 samples (0.3 ms), several pairs upside down.
+
+## Sections and GAIN (user, 2026-12-18)
+
+Title bars (src/SectionBar: panel grey, a main-colour notch, the name; no data codes or hazard
+tape, both tried and dropped) over four sections, laid out by NamEditor::layoutSections over the
+kit's flow: AMPS (rack, rows 1-6), TONE (row 7; BASS MID TREBLE rows 8-9; GAIN rows 10-11, a wide
+slider 8 blocks), DRIVE (tiles rows 1-2), IN EQ (rows 4-11, 16 wide, down to the bottom).
+GAIN ("gain", 0..+100 dB): after the gate and the tilt, into a soft clipper (straight to 0.5, a
+tanh knee to a ceiling of 1, faded in over the first 6 dB), then DRIVE and the amps. Measured
+(tools/NamHot.cpp): past ~+40 dB a model does not distort more, it extrapolates and only gets
+louder (+100 dB raw: outputs up to ~8700); the clipper keeps the amps in their captured range.
+
+GAIN's corruption (user, 2026-12-18): by place along the wide slider, nothing at its left end (0 dB), eased, full at its right end (+100 dB), so the higher GAIN the more of it the fill shows; the fill breaks up (src/GainGlitch,
+a layer over the slider that takes no mouse): a dark red wash, 4 px dot cells flickering (some
+hollow, some smeared), torn rows shifted sideways, scan lines; orange toward Signal Red left to
+right; denser and brighter with the level of the stage's clipper (NamProcessor::takeClipPeak,
+falling over ~150 ms), a slow smoulder when silent. Redrawn each editor frame while corrupted.
+
+## EQ analyser (user, 2026-12-18; built in the kit, opt-in, meant for the template EQ later)
+
+fjaru::ui::EqView::showSpectrum (true): the EQ's output (L+R) as a spectrum behind the curve, lit
+blocks in the scheme's second colour (cobalt here) from -90 dBFS at the bottom to 0 at the top,
+tilted +3 dB / octave around 1 kHz, rising fast, falling ~36 dB/s. Eq keeps a 4096-sample ring
+only while analysing (a hidden stage's view switches it off); the view does a 4096-point FFT
+(Hann, the kit's own radix-2, no juce_dsp needed) ~30 times a second. Each stage's EQ shows what
+goes into that stage's amps.

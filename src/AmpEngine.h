@@ -23,7 +23,12 @@ class DSP;
     and in (~3 ms each, no crossfade: the user chose that, 2026-12-18), and passes the old amps
     back to the loader to be freed there. Nothing on the audio thread allocates or waits.
 
-    No model A: that path passes its input through (dry). No model B: B is not heard. */
+    No model A: that path passes its input through (dry). No model B: B is not heard.
+
+    Alignment (user, 2026-12-18): with A and B both loaded, the loader plays a second of test noise
+    through both and cross-correlates them: the later one's lag (up to 2 ms) is matched by delaying
+    the earlier one, and B is flipped when it comes out upside down against A, so a blend does not
+    comb or cancel. Measured once per load, applied always (also with SPLIT: a centred image). */
 class AmpEngine
 {
 public:
@@ -60,6 +65,19 @@ public:
     bool hasAmp (int slot) const noexcept;
     static constexpr int kSlots = 4; // A-L, A-R, B-L, B-R
 
+    /** What the alignment measured for the models playing now (message thread: tests, the hint). */
+    struct Alignment
+    {
+        bool measured = false; // A and B both loaded and alike enough to line up
+        int lag = 0;           // samples B is later than A (negative: earlier)
+        bool flipped = false;  // B is upside down against A
+        float match = 0.0f;    // the correlation lined up (0..1)
+    };
+    Alignment alignment() const noexcept;
+    static constexpr double kMaxAlignSeconds = 0.002;
+    /** Below this a pair is too unlike to line up (two very different amps): left as they are. */
+    static constexpr float kMinMatch = 0.2f;
+
 private:
     struct State;
     class Loader;
@@ -83,6 +101,10 @@ private:
     std::array<float, kSlots> normNow { 1.0f, 1.0f, 1.0f, 1.0f }; // the NORM gain per slot, gliding
     std::array<float, 2> blendTarget {}, blendNow {};              // B's weight per side
     std::vector<float> scratch[kSlots];
+    // The alignment's delay lines, one per slot (a path's delay is its model's: State::delay).
+    std::array<std::vector<float>, kSlots> rings;
+    std::array<int, kSlots> ringAt {};
+    std::atomic<State*> shown { nullptr }; // for alignment(): what plays (never freed while playing)
 
     friend class Loader;
 };

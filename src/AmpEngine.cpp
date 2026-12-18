@@ -16,7 +16,72 @@ struct AmpEngine::State
 {
     std::array<std::unique_ptr<nam::DSP>, AmpEngine::kSlots> amps;
     std::array<float, AmpEngine::kSlots> loud { NAN, NAN, NAN, NAN };
+    std::array<int, 2> delay {}; // samples, per model (A, B): the earlier one waits for the later
+    float flipB = 1.0f;
+    AmpEngine::Alignment align;
 };
+
+namespace
+{
+/** Plays the same test noise through both models (bursts: what amps hear in music) and finds the
+    lag (B against A, +-maxLag) where they match best, and the sign there. Leaves both dirty
+    (the caller resets them). */
+AmpEngine::Alignment measure (nam::DSP& a, nam::DSP& b, double rate, int block)
+{
+    const int n = int (rate), maxLag = int (std::ceil (AmpEngine::kMaxAlignSeconds * rate));
+    std::vector<float> in (static_cast<size_t> (n)), outA (static_cast<size_t> (n)), outB (static_cast<size_t> (n));
+    juce::Random random (0x5eed);
+    const int burst = int (0.25 * rate);
+    for (int i = 0; i < n; ++i)
+        in[size_t (i)] = (i / burst) % 2 == 0 ? 0.1f * (random.nextFloat() * 2.0f - 1.0f) : 0.0f;
+    for (int s = 0; s < n; s += block)
+    {
+        const int len = std::min (block, n - s);
+        float* i[] { in.data() + s };
+        float* oa[] { outA.data() + s };
+        float* ob[] { outB.data() + s };
+        a.process (i, oa, len);
+        b.process (i, ob, len);
+    }
+    for (auto* o : { &outA, &outB })
+    {
+        double mean = 0.0;
+        for (auto v : *o)
+            mean += v;
+        mean /= n;
+        for (auto& v : *o)
+            v -= float (mean);
+    }
+    const int from = maxLag + int (0.02 * rate), to = n - maxLag;
+    double ea = 0.0;
+    for (int i = from; i < to; ++i)
+        ea += double (outA[size_t (i)]) * outA[size_t (i)];
+    AmpEngine::Alignment best;
+    double bestC = 0.0;
+    for (int lag = -maxLag; lag <= maxLag; ++lag)
+    {
+        double s = 0.0, eb = 0.0;
+        for (int i = from; i < to; ++i)
+        {
+            const double y = outB[size_t (i + lag)];
+            s += double (outA[size_t (i)]) * y;
+            eb += y * y;
+        }
+        const double c = s / std::sqrt (ea * eb + 1.0e-20);
+        if (std::abs (c) > std::abs (bestC))
+        {
+            bestC = c;
+            best.lag = lag;
+        }
+    }
+    best.flipped = bestC < 0.0;
+    best.match = float (std::abs (bestC));
+    best.measured = best.match >= AmpEngine::kMinMatch;
+    if (! best.measured)
+        best.lag = 0, best.flipped = false;
+    return best;
+}
+} // namespace
 
 // ---- the loader thread ----------------------------------------------------------------------------
 class AmpEngine::Loader final : public juce::Thread
@@ -113,6 +178,22 @@ public:
                     DBG ("fjaru-nam: " << files[model].getFullPathName() << ": " << e.what());
                 }
             }
+            if (state->amps[0] != nullptr && state->amps[2] != nullptr)
+            {
+                try
+                {
+                    state->align = measure (*state->amps[0], *state->amps[2], rate, block);
+                    state->amps[0]->Reset (rate, block); // clean again (prewarmed)
+                    state->amps[2]->Reset (rate, block);
+                }
+                catch (const std::exception&)
+                {
+                    state->align = {};
+                }
+                // B later (lag > 0): A waits; B earlier: B waits.
+                state->delay = { std::max (0, state->align.lag), std::max (0, -state->align.lag) };
+                state->flipB = state->align.flipped ? -1.0f : 1.0f;
+            }
             {
                 std::lock_guard<std::mutex> lock (mutex);
                 if (gen != generation)
@@ -171,6 +252,9 @@ void AmpEngine::prepare (double sampleRate, int maxBlock)
     block = std::max (1, maxBlock);
     for (auto& s : scratch)
         s.assign (size_t (block), 0.0f);
+    for (auto& r : rings)
+        r.assign (size_t (std::ceil (kMaxAlignSeconds * rate)) + 1, 0.0f);
+    ringAt = {};
     fade = 1.0f;
     fadingOut = false;
     // The amps playing now: reset to the new rate and block here (the audio is stopped).
@@ -198,6 +282,12 @@ void AmpEngine::retire (State* s) noexcept
     jassertfalse;
 }
 
+AmpEngine::Alignment AmpEngine::alignment() const noexcept
+{
+    const auto* s = shown.load();
+    return s != nullptr ? s->align : Alignment {};
+}
+
 float AmpEngine::loudness (int slot) const noexcept { return current != nullptr ? current->loud[size_t (slot)] : NAN; }
 bool AmpEngine::hasAmp (int slot) const noexcept { return current != nullptr && current->amps[size_t (slot)] != nullptr; }
 
@@ -211,6 +301,11 @@ void AmpEngine::process (float* const* channels, int numChannels, int n, bool no
         return norm && ! std::isnan (loud) ? std::pow (10.0f, (normTargetDb - loud) / 20.0f) : 1.0f;
     };
     auto hasB = [&] (int side) { return current != nullptr && current->amps[size_t (2 + side)] != nullptr; };
+    auto clearRings = [&] { // silent here: the new models start with clean delay lines
+        for (auto& r : rings)
+            std::fill (r.begin(), r.end(), 0.0f);
+        shown.store (current);
+    };
     auto snap = [&] { // silent here: the new models' NORM gains and blend at once
         for (int k = 0; k < kSlots; ++k)
             normNow[size_t (k)] = normTarget (k);
@@ -225,6 +320,7 @@ void AmpEngine::process (float* const* channels, int numChannels, int n, bool no
             current = incoming.exchange (nullptr, std::memory_order_acq_rel);
             fade = 0.0f;
             snap();
+            clearRings();
         }
         else
             fadingOut = true; // the old amps fade out first, then the swap
@@ -261,7 +357,29 @@ void AmpEngine::process (float* const* channels, int numChannels, int n, bool no
             float* in[] { io };
             float* out[] { outB };
             current->amps[2 + sc]->process (in, out, n);
+            if (current->flipB < 0.0f)
+                for (int i = 0; i < n; ++i)
+                    outB[i] = -outB[i];
         }
+        // The alignment: the earlier model waits for the later one.
+        auto delayPath = [&] (float* x, int slot, int d) {
+            if (d <= 0 || current == nullptr)
+                return;
+            auto& r = rings[size_t (slot)];
+            const int size = int (r.size());
+            d = std::min (d, size - 1);
+            int& w = ringAt[size_t (slot)];
+            for (int i = 0; i < n; ++i)
+            {
+                r[size_t (w)] = x[i];
+                x[i] = r[size_t ((w - d + size) % size)];
+                w = (w + 1) % size;
+            }
+        };
+        if (runA && current != nullptr)
+            delayPath (outA, c, current->delay[0]);
+        if (runB)
+            delayPath (outB, 2 + c, current->delay[1]);
         auto& gA = normNow[sc];
         auto& gB = normNow[2 + sc];
         auto& w = blendNow[sc];
@@ -294,5 +412,6 @@ void AmpEngine::process (float* const* channels, int numChannels, int n, bool no
             retire (std::exchange (current, s));
         fadingOut = false;
         snap();
+        clearRings();
     }
 }

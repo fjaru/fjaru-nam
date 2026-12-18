@@ -14,7 +14,7 @@
     Four stages in a chain (user, 2026-12-18), each a tab and its own page: stage 1 -> 2 -> 3 -> 4
     (a pedal model into an amp into another ...). Only stage 1 is on in a new instance; right click
     a tab turns its stage on / off (an off stage costs nothing). Each stage:
-    its EQ (the stage's input) -> GATE -> WIDTH's tone tilt and DRIVE (+- BIAS / 2 per side) -> the
+    its EQ (the stage's input) -> GATE -> WIDTH's tone tilt -> GAIN (up to +100 dB into a soft clipper) -> DRIVE (+- BIAS / 2 per side) -> the
     amps (AmpEngine, L and R; NORM: each model to -18 dB by its loudness) -> BASS / MID / TREBLE
     (Tone) -> CAB (convolution). Then the kit's MIX / OUT / LIMIT / DELTA, once, after all. */
 class NamProcessor final : public juce::AudioProcessor,
@@ -26,7 +26,7 @@ public:
     /** The sound parameters (the tiles), kPerStage a stage, stage after stage; stage 1's IDs are
         the ones from before the stages. IDs are saved in sessions: never rename, only add. */
     static const std::vector<fjaru::ui::params::Sound>& sounds();
-    enum Index { drive, width, bias, blend, split, follow, speed, gate, wet, size, bass, mid, treble, ms, kPerStage }; // within a stage
+    enum Index { drive, width, bias, blend, split, follow, speed, gate, wet, size, bass, mid, treble, gain, ms, kPerStage }; // within a stage
     static juce::String prefix (int stage) { return stage == 0 ? juce::String() : "s" + juce::String (stage + 1); }
     static juce::String id (int stage, Index i);
     static juce::String onId (int stage) { return "stage" + juce::String (stage + 1) + "On"; }
@@ -76,6 +76,10 @@ public:
     /** Rolls one stage (its tiles and its left amp); the others stay. The header's ROLL. */
     void rollStage (int stage);
 
+    /** The loudest a stage's GAIN clipper was hit since the last call (0..1, its ceiling), and back
+        to 0 (the GAIN slider's corruption, message thread). */
+    float takeClipPeak (int stage) noexcept { return stages[size_t (stage)]->clipPeak.exchange (0.0f); }
+
     /** Tells the engines and the cabs what the racks and SIZE say now (message thread; also on a
         timer and on every rack change). */
     void syncEngine();
@@ -93,7 +97,7 @@ private:
         juce::dsp::Convolution cab;
         juce::File cabFile;            // message thread: what the cab has loaded
         std::atomic<bool> cabOn { false };
-        juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> driveGain[2], tiltLow[2], tiltHigh[2];
+        juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> driveGain[2], tiltLow[2], tiltHigh[2], inputGain;
         float tiltState[2] {};
         float gateEnv = 0.0f, gateGain = 1.0f;
         int gateHold = 0;
@@ -102,6 +106,7 @@ private:
         bool msActive = false;
         std::vector<float> msRamp; // this chunk's M/S amount per sample (decoded the same way)
         float followEnv = 0.0f;
+        std::atomic<float> clipPeak { 0.0f }; // GAIN's clipper, for the editor
     };
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override { syncEngine(); }

@@ -52,6 +52,13 @@ std::vector<Sound> stageSounds()
         db ("bass", "Bass", -12.0f, 12.0f, 0.0f, "BASS: the lows after the amps (a shelf at 150 Hz).").rollsIn (-6.0f, 6.0f),
         db ("mid", "Mid", -12.0f, 12.0f, 0.0f, "MID: the mids after the amps (a bell at 650 Hz).").rollsIn (-6.0f, 6.0f),
         db ("treble", "Treble", -12.0f, 12.0f, 0.0f, "TREBLE: the highs after the amps (a shelf at 2 kHz).").rollsIn (-6.0f, 6.0f),
+        db ("gain", "Gain", 0.0f, 100.0f, 0.0f,
+            "GAIN: up to 100 dB of input gain into the amps, through a soft clipper that keeps the amps\n"
+            "inside what they were captured with (past that a model only gets louder, not dirtier). So\n"
+            "the more GAIN, the more fuzz and sustain, never a blast. 0 dB: nothing (the clipper fades in\n"
+            "over the first 6 dB). The gate comes before it.")
+            .rollsIn (0.0f, 40.0f)
+            .keepsDefault (0.6f),
         choice ("ms", "Stereo", { "L/R", "M/S" }, 0,
                 "L/R: the two sides are left and right. M/S: the stage works on the middle and the sides\n"
                 "instead (back to left / right before the cab): WIDTH, BIAS and SPLIT then tilt middle vs sides.")
@@ -79,6 +86,13 @@ const std::vector<Sound>& NamProcessor::sounds()
 
 namespace
 {
+/** GAIN's clipper: straight up to 0.5, then a tanh knee to a ceiling of 1. */
+inline float softClip (float x) noexcept
+{
+    const float a = std::abs (x);
+    return a <= 0.5f ? x : std::copysign (0.5f + 0.5f * std::tanh ((a - 0.5f) * 2.0f), x);
+}
+
 juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
@@ -197,7 +211,7 @@ void NamProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         s.tone.prepare (sampleRate);
         s.cab.prepare ({ sampleRate, juce::uint32 (maxBlock), 2 });
         s.cab.reset();
-        for (auto* v : { &s.driveGain[0], &s.driveGain[1], &s.tiltLow[0], &s.tiltLow[1], &s.tiltHigh[0], &s.tiltHigh[1] })
+        for (auto* v : { &s.driveGain[0], &s.driveGain[1], &s.tiltLow[0], &s.tiltLow[1], &s.tiltHigh[0], &s.tiltHigh[1], &s.inputGain })
             v->reset (sampleRate, 0.03);
         s.tiltState[0] = s.tiltState[1] = 0.0f;
         s.gateEnv = 0.0f;
@@ -260,6 +274,12 @@ void NamProcessor::runChunk (Stage& st, int index, float* const* ch, int chans, 
         st.tiltLow[c].setTargetValue (juce::Decibels::decibelsToGain (-0.5f * side));
         st.tiltHigh[c].setTargetValue (juce::Decibels::decibelsToGain (0.5f * side));
     }
+    // GAIN: up to +100 dB, then a soft clipper (ceiling 1, knee from 0.5) that fades in over the
+    // first 6 dB, so the amps always get a signal inside their captured range.
+    const float gainDb = units (gain);
+    st.inputGain.setTargetValue (juce::Decibels::decibelsToGain (gainDb));
+    const float clipMix = juce::jlimit (0.0f, 1.0f, gainDb / 6.0f);
+    float clipHit = 0.0f;
     const float followDb = units (follow), speed = units (speed) / 100.0f; // 0 snappy .. 1 slow
     const bool following = std::abs (followDb) > 0.01f;
     const float attack = 1.0f - std::exp (-1.0f / float (sr * 0.001 * std::pow (30.0, speed))),     // 1 .. 30 ms
@@ -282,6 +302,7 @@ void NamProcessor::runChunk (Stage& st, int index, float* const* ch, int chans, 
         st.gateGain += (target - st.gateGain) * (target > st.gateGain ? open : close);
         // FOLLOW: the level 0..1 (-48 dBFS .. 0 dBFS), smoothed, scales the drive change.
         st.followEnv += (peak - st.followEnv) * (peak > st.followEnv ? attack : release);
+        const float g = st.inputGain.getNextValue();
         float follow = 1.0f;
         if (following)
         {
@@ -295,9 +316,18 @@ void NamProcessor::runChunk (Stage& st, int index, float* const* ch, int chans, 
             auto& lp = st.tiltState[c];
             lp += tiltCoeff * (x - lp);
             x = lp * st.tiltLow[c].getNextValue() + (x - lp) * st.tiltHigh[c].getNextValue();
-            ch[c][i] = x * st.gateGain * st.driveGain[c].getNextValue() * follow;
+            x *= st.gateGain * g;
+            if (clipMix > 0.0f)
+            {
+                x += clipMix * (softClip (x) - x);
+                clipHit = std::max (clipHit, std::abs (x));
+            }
+            ch[c][i] = x * st.driveGain[c].getNextValue() * follow;
         }
     }
+
+    if (clipHit > st.clipPeak.load (std::memory_order_relaxed))
+        st.clipPeak.store (clipHit, std::memory_order_relaxed);
 
     // BLEND: B's weight per side; SPLIT (right of centre) sends A left and B right.
     const float bl = units (blend) / 100.0f, sp = two ? units (split) : 0.0f;

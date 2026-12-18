@@ -42,7 +42,7 @@ its version: year, month, day, and that day's build. Models run at 48 kHz.
 
 ## Build
 
-Needs the shared interface kit [fjaru-ui](../fjaru-ui) next to this folder, and the submodules.
+Needs the shared interface kit [fjaru-ui](https://github.com/fjaru/fjaru-ui) next to this folder, and the submodules.
 
 ```bash
 git submodule update --init --recursive   # JUCE, NeuralAmpModelerCore (+ Eigen)
@@ -60,3 +60,9 @@ Bump `FJARU_VERSION` in `CMakeLists.txt` (year month day + that day's count), co
 `scripts/release.sh "what changed"`: builds, zips, tags and creates the GitHub Release.
 
 The design and its decisions: [DESIGN.md](DESIGN.md).
+
+## Licence
+
+The code is under **0BSD** ([LICENSE](LICENSE)): no rights reserved, use it any way you like. The
+built plugin also includes JUCE, which is free under the AGPLv3; what that means, and the work this
+builds on: [CREDITS.md](CREDITS.md).
